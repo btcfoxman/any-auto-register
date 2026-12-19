@@ -48,6 +48,7 @@ from api.browser import router as browser_router
 from api.config import router as config_router
 from core.auth import AuthMiddleware
 from core.cors import PrivateNetworkAccessMiddleware
+from api.google_accounts import router as google_accounts_router
 from api.health import router as health_router
 from api.lifecycle import router as lifecycle_router
 from api.platform_capabilities import router as platform_capabilities_router
@@ -89,6 +90,8 @@ async def lifespan(app: FastAPI):
     quickframe_keepalive_worker.start()
     from services.imgs_weryai_keepalive import imgs_weryai_keepalive_worker
     imgs_weryai_keepalive_worker.start()
+    from services.google_keepalive import google_keepalive_worker
+    google_keepalive_worker.start()
     from services.solver_manager import start_async
     start_async()
     from core.lifecycle import lifecycle_manager
@@ -108,6 +111,8 @@ async def lifespan(app: FastAPI):
     _quickframe_keepalive_worker.stop()
     from services.imgs_weryai_keepalive import imgs_weryai_keepalive_worker as _imgs_weryai_keepalive_worker
     _imgs_weryai_keepalive_worker.stop()
+    from services.google_keepalive import google_keepalive_worker as _google_keepalive_worker
+    _google_keepalive_worker.stop()
     from services.solver_manager import stop
     stop()
 
@@ -129,6 +134,7 @@ app.include_router(actions_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
 app.include_router(browser_router, prefix="/api")
 app.include_router(config_router, prefix="/api")
+app.include_router(google_accounts_router, prefix="/api")
 app.include_router(health_router, prefix="/api")
 app.include_router(lifecycle_router, prefix="/api")
 app.include_router(platforms_router, prefix="/api")

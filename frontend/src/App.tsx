@@ -182,6 +182,7 @@ function Sidebar({
                 { label: '接码服务', hash: 'sms' },
                 { label: 'LingYaQQ', hash: 'lingya_qq' },
                 { label: 'Higgsfield', hash: 'higg' },
+                { label: 'Google 授权邮箱', hash: 'google' },
                 { label: 'Freebeat', hash: 'freebeat' },
                 { label: 'QuickFrame', hash: 'quickframe' },
                 { label: 'ImgsWeryai', hash: 'imgs_weryai' },

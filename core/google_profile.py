@@ -1,0 +1,1212 @@
+"""Google 授权邮箱：tkvip 取号 + 持久浏览器 profile 登录/保活/站点授权。
+
+流程（2026-12-19 按需求落地）：
+1. 从 tkhao.vip（tkvip）按商品 3283 / 规格 4765 下单，轮询订单拿到卡密，
+   卡密格式 ``邮箱|密码``（也兼容 vid2api 的 ``账号----密码----...`` 格式）。
+2. 用该账号在**专属持久 profile**（data/google_profiles/<hash>/）里登录
+   Google；登录后 profile 保留在项目数据目录，后续保活/授权都复用同一
+   profile，不重新输密码。
+3. 登录中出现的「开通两步验证 / 添加恢复邮箱 / 添加恢复电话」等提示一律
+   点跳过（Not now / Skip）；真正的两步验证挑战（输码/手机确认）不硬闯，
+   以 ``two_factor_required`` 状态上报，后续再接。
+4. 保活：后台周期性用同一 profile 打开 myaccount 刷新会话；会话失效且
+   配置允许时用保存的密码自动重登。
+5. 站点授权：用已登录 profile 打开目标站（如 freebeat.ai），点
+   Sign in -> Continue with Google -> 选账号 -> 同意，回到站点后提取
+   cookie/token。遇到 Cloudflare 验证时先等待自愈，再尝试配置的
+   ``google_cf_hook``（module:function，用户已有过 CF 代码的挂载点），
+   仍不过则以 ``challenge_required`` 上报并留截图，不假装成功。
+
+密码/API Key 只进数据库与请求头，绝不写日志、不进 profile 目录的元数据。
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import os
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+import requests
+
+# ---------------------------------------------------------------------------
+# 配置
+# ---------------------------------------------------------------------------
+
+DEFAULT_TKVIP_BASE_URL = "https://www.tkhao.vip"
+DEFAULT_TKVIP_GOODS_ID = 3283
+DEFAULT_TKVIP_SUB_ID = 4765
+
+GOOGLE_SIGNIN_URL = (
+    "https://accounts.google.com/signin/v2/identifier"
+    "?continue=https%3A%2F%2Fmyaccount.google.com%2F&flowName=GlifWebSignIn&flowEntry=ServiceLogin"
+)
+GOOGLE_MYACCOUNT_URL = "https://myaccount.google.com/"
+GOOGLE_MAIL_URL = "https://mail.google.com/mail/u/0/#inbox"
+
+
+def _config_get(key: str, default: str = "") -> str:
+    env = os.environ.get(key.upper(), "")
+    if env:
+        return env
+    try:
+        from core.config_store import config_store
+
+        return str(config_store.get(key, default) or default)
+    except Exception:
+        return default
+
+
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
+def _as_int(value: Any, default: int, *, lo: int, hi: int) -> int:
+    try:
+        number = int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        number = default
+    return min(max(number, lo), hi)
+
+
+def utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+@dataclass
+class GoogleProfileConfig:
+    tkvip_base_url: str = DEFAULT_TKVIP_BASE_URL
+    tkvip_api_key: str = ""
+    tkvip_goods_id: int = DEFAULT_TKVIP_GOODS_ID
+    tkvip_sub_id: int = DEFAULT_TKVIP_SUB_ID
+    profile_root: str = ""
+    headless: bool = True
+    proxy: str = ""
+    browser_executable_path: str = ""
+    browser_channel: str = ""
+    login_timeout_seconds: int = 180
+    keepalive_enabled: bool = True
+    keepalive_interval_seconds: int = 6 * 3600
+    keepalive_relogin: bool = True
+    cf_hook: str = ""
+    cf_wait_seconds: int = 25
+    ignore_https_errors: bool = False
+
+    @classmethod
+    def from_store(cls, overrides: dict[str, Any] | None = None) -> "GoogleProfileConfig":
+        data = dict(overrides or {})
+
+        def pick(key: str, default: str = "") -> str:
+            value = data.get(key)
+            if value not in (None, ""):
+                return str(value)
+            return _config_get(key, default)
+
+        api_key = (
+            str(data.get("google_tkvip_api_key") or "")
+            or os.environ.get("TKVIP_API_KEY", "")
+            or os.environ.get("TKHAO_API_KEY", "")
+            or _config_get("google_tkvip_api_key", "")
+            or _config_get("tkhao_api_key", "")
+        )
+        return cls(
+            tkvip_base_url=pick("google_tkvip_base_url", DEFAULT_TKVIP_BASE_URL).rstrip("/"),
+            tkvip_api_key=api_key,
+            tkvip_goods_id=_as_int(pick("google_tkvip_goods_id", str(DEFAULT_TKVIP_GOODS_ID)), DEFAULT_TKVIP_GOODS_ID, lo=1, hi=10**9),
+            tkvip_sub_id=_as_int(pick("google_tkvip_sub_id", str(DEFAULT_TKVIP_SUB_ID)), DEFAULT_TKVIP_SUB_ID, lo=1, hi=10**9),
+            profile_root=pick("google_profile_root", ""),
+            headless=_as_bool(pick("google_browser_headless", "true"), True),
+            proxy=pick("google_proxy_url", "") or pick("proxy_url", ""),
+            browser_executable_path=pick("google_browser_executable_path", ""),
+            browser_channel=pick("google_browser_channel", ""),
+            login_timeout_seconds=_as_int(pick("google_login_timeout_seconds", "180"), 180, lo=30, hi=900),
+            keepalive_enabled=_as_bool(pick("google_keepalive_enabled", "true"), True),
+            keepalive_interval_seconds=_as_int(pick("google_keepalive_interval_seconds", str(6 * 3600)), 6 * 3600, lo=300, hi=7 * 86400),
+            keepalive_relogin=_as_bool(pick("google_keepalive_relogin", "true"), True),
+            cf_hook=pick("google_cf_hook", ""),
+            cf_wait_seconds=_as_int(pick("google_cf_wait_seconds", "25"), 25, lo=0, hi=300),
+            ignore_https_errors=_as_bool(pick("google_ignore_https_errors", "false"), False),
+        )
+
+    def resolved_profile_root(self) -> Path:
+        if self.profile_root:
+            return Path(self.profile_root).expanduser()
+        return Path(__file__).resolve().parent.parent / "data" / "google_profiles"
+
+
+# ---------------------------------------------------------------------------
+# tkvip 取号（与 vid2api app/tkhao.py 同一供应商契约）
+# ---------------------------------------------------------------------------
+
+
+class TkvipError(RuntimeError):
+    pass
+
+
+class TkvipRejected(TkvipError):
+    """供应商明确拒绝（success=false）：没有下单/扣费，可安全重试。"""
+
+
+_ACCOUNT_PREFIXES = ("账号:", "账号：", "邮箱:", "邮箱：")
+_PASSWORD_PREFIXES = ("密码:", "密码：")
+
+
+def _strip_prefix(text: str, prefixes: tuple[str, ...]) -> str:
+    value = str(text or "").strip()
+    for prefix in prefixes:
+        if value.startswith(prefix):
+            return value[len(prefix):].strip()
+    return value
+
+
+def parse_google_card(text: str) -> dict[str, str]:
+    """解析一张交付卡密 -> {email, password, extra}。
+
+    支持：
+    - ``zhanghaoxxx@gmail.com|mimayyy``（商品 3283 的格式）
+    - ``账号:xxx----mmm密码----no----https://...``（vid2api 旧商品格式）
+    - ``xxx@gmail.com|mimayyy|其它字段``（多余字段进 extra，不丢弃）
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        raise ValueError("卡密为空")
+    if "----" in raw:
+        parts = [part.strip() for part in raw.split("----") if part.strip()]
+    elif "|" in raw:
+        parts = [part.strip() for part in raw.split("|")]
+    else:
+        raise ValueError("卡密格式无法识别（应为 邮箱|密码）")
+    if len(parts) < 2:
+        raise ValueError("卡密字段不足，无法解析邮箱/密码")
+    email = _strip_prefix(parts[0], _ACCOUNT_PREFIXES)
+    password = _strip_prefix(parts[1], _PASSWORD_PREFIXES)
+    if not email or "@" not in email or " " in email:
+        raise ValueError("卡密第一项不是邮箱账号")
+    if not password:
+        raise ValueError("卡密第二项不是密码")
+    return {"email": email, "password": password, "extra": "|".join(parts[2:])}
+
+
+def parse_google_cards(cards: Any) -> list[dict[str, str]]:
+    """订单 items[].cards -> 卡密列表（一行一张；list 形态也兼容）。"""
+    if isinstance(cards, list):
+        lines = [str(item) for item in cards if str(item or "").strip()]
+    else:
+        lines = [line for line in str(cards or "").splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("订单已完成但没有交付卡密")
+    return [parse_google_card(line) for line in lines]
+
+
+def parse_account_lines(text: str) -> list[dict[str, str]]:
+    """手动导入文本（account.txt 同款，每行 邮箱|密码）。"""
+    return [parse_google_card(line) for line in str(text or "").splitlines() if line.strip()]
+
+
+class TkvipClient:
+    """tkhao.vip 供应商客户端：下单 -> 轮询订单 -> 卡密。"""
+
+    def __init__(self, base_url: str, api_key: str, *, session: Any = None, timeout: int = 30):
+        base = str(base_url or "").strip().rstrip("/")
+        if not base.startswith("https://"):
+            raise TkvipError("tkvip 接口地址必须是 HTTPS")
+        if not api_key:
+            raise TkvipError("尚未配置 tkvip API Key（设置页 Google 邮箱 / google_tkvip_api_key）")
+        self.base_url = base
+        self.api_key = str(api_key)
+        self.session = session or requests.Session()
+        # 与 vid2api 一致：不继承环境代理，避免容器内 127.0.0.1 代理不可达。
+        try:
+            self.session.trust_env = False
+        except Exception:
+            pass
+        self.timeout = timeout
+
+    def _call(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        try:
+            response = self.session.request(
+                method,
+                self.base_url + path,
+                headers={"X-API-Key": self.api_key},
+                timeout=self.timeout,
+                **kwargs,
+            )
+        except requests.RequestException as exc:
+            detail = str(exc)
+            if len(detail) > 220:
+                detail = detail[:90] + " … " + detail[-130:]
+            raise TkvipError(f"tkvip 接口请求失败（{type(exc).__name__}: {detail}），结果待核查") from exc
+        try:
+            payload = response.json()
+        except ValueError:
+            snippet = str(getattr(response, "text", "") or "")[:120].replace("\n", " ")
+            raise TkvipError(
+                f"tkvip 接口返回非 JSON（HTTP {getattr(response, 'status_code', '?')}）：{snippet}，结果待核查"
+            ) from None
+        if not isinstance(payload, dict):
+            raise TkvipError("tkvip 接口返回异常：未知")
+        if payload.get("success") is not True:
+            raise TkvipRejected(f"tkvip 接口拒绝：{str(payload.get('message') or '供应商拒绝了请求')[:120]}")
+        if not isinstance(payload.get("data"), dict):
+            raise TkvipError("tkvip 接口返回异常：数据格式不对，结果待核查")
+        return payload["data"]
+
+    def purchase(self, goods_id: int, sub_id: int, quantity: int) -> dict[str, Any]:
+        data = self._call(
+            "POST",
+            "/api/v2/purchase",
+            json={"goods_id": int(goods_id), "sub_id": int(sub_id), "quantity": int(quantity)},
+        )
+        if not data.get("order_sn"):
+            raise TkvipError("下单成功但未返回订单号，结果待核查")
+        return data
+
+    def order(self, order_sn: str) -> dict[str, Any]:
+        return self._call("GET", f"/api/v2/order/{order_sn}")
+
+    def acquire(
+        self,
+        *,
+        goods_id: int = DEFAULT_TKVIP_GOODS_ID,
+        sub_id: int = DEFAULT_TKVIP_SUB_ID,
+        quantity: int = 1,
+        poll_timeout_seconds: int = 300,
+        poll_interval_seconds: float = 3.0,
+        log_fn: Callable[[str], None] = print,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> dict[str, Any]:
+        """下单并等交付，返回 {order_sn, cards:[{email,password,extra}], raw_status}。"""
+        placed = self.purchase(goods_id, sub_id, quantity)
+        order_sn = str(placed["order_sn"])
+        log_fn(f"tkvip 已下单 order_sn={order_sn} goods={goods_id} sub={sub_id} qty={quantity}，等待交付…")
+        deadline = time.time() + max(10, int(poll_timeout_seconds))
+        last_status: Any = placed.get("status")
+        while True:
+            data = self.order(order_sn)
+            last_status = data.get("status")
+            items = data.get("items") or []
+            cards: list[dict[str, str]] = []
+            for item in items:
+                if isinstance(item, dict) and item.get("cards"):
+                    cards.extend(parse_google_cards(item["cards"]))
+            if cards:
+                log_fn(f"tkvip 订单 {order_sn} 已交付 {len(cards)} 个账号")
+                return {"order_sn": order_sn, "cards": cards, "status": last_status}
+            if int(last_status or 0) == 4:
+                raise TkvipError(f"tkvip 订单 {order_sn} 已完成但没有卡密")
+            if time.time() >= deadline:
+                raise TkvipError(
+                    f"tkvip 订单 {order_sn} 等待交付超时（status={last_status}）；"
+                    "订单号已保留，可稍后按订单号同步，不要重复下单"
+                )
+            sleep_fn(max(0.5, float(poll_interval_seconds)))
+
+
+# ---------------------------------------------------------------------------
+# 持久 profile
+# ---------------------------------------------------------------------------
+
+_profile_locks: dict[str, threading.Lock] = {}
+_profile_locks_guard = threading.Lock()
+
+
+def profile_key(email: str) -> str:
+    return hashlib.sha256(str(email or "").strip().lower().encode("utf-8")).hexdigest()[:24]
+
+
+def profile_dir_for(email: str, config: GoogleProfileConfig) -> Path:
+    return config.resolved_profile_root() / profile_key(email)
+
+
+def _profile_lock(path: Path) -> threading.Lock:
+    key = str(path)
+    with _profile_locks_guard:
+        lock = _profile_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _profile_locks[key] = lock
+        return lock
+
+
+def _write_profile_meta(profile_dir: Path, updates: dict[str, Any]) -> dict[str, Any]:
+    """profile 旁的 meta.json（不含密码）：邮箱、状态、最近保活/授权记录。"""
+    meta_path = profile_dir.parent / f"{profile_dir.name}.meta.json"
+    meta: dict[str, Any] = {}
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+    meta.update(updates)
+    meta["updated_at"] = utcnow_iso()
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return meta
+
+
+def read_profile_meta(email: str, config: GoogleProfileConfig) -> dict[str, Any]:
+    meta_path = config.resolved_profile_root() / f"{profile_key(email)}.meta.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        return json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _proxy_config(proxy: str) -> dict[str, str] | None:
+    if not proxy:
+        return None
+    parsed = urlparse(proxy)
+    if not parsed.scheme or not parsed.hostname or not parsed.port:
+        return {"server": proxy}
+    config = {"server": f"{parsed.scheme}://{parsed.hostname}:{parsed.port}"}
+    if parsed.username:
+        config["username"] = parsed.username
+    if parsed.password:
+        config["password"] = parsed.password
+    return config
+
+
+class GoogleProfileBrowser:
+    """一个 Google 账号的持久 profile 浏览器（Playwright persistent context）。
+
+    同一 profile 同时只允许一个实例（进程内锁 + Chromium 自身的 profile 锁）。
+    """
+
+    def __init__(
+        self,
+        email: str,
+        config: GoogleProfileConfig,
+        *,
+        log_fn: Callable[[str], None] = print,
+    ):
+        self.email = str(email or "").strip()
+        self.config = config
+        self.log = log_fn
+        self.profile_dir = profile_dir_for(self.email, config)
+        self._lock = _profile_lock(self.profile_dir)
+        self._locked = False
+        self._pw = None
+        self.context = None
+        self.page = None
+
+    def __enter__(self) -> "GoogleProfileBrowser":
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError(f"Google profile 正被占用（{self.email}），稍后再试")
+        self._locked = True
+        try:
+            from playwright.sync_api import sync_playwright
+
+            self.profile_dir.mkdir(parents=True, exist_ok=True)
+            self._pw = sync_playwright().start()
+            kwargs: dict[str, Any] = {
+                "headless": self.config.headless,
+                "locale": "en-US",
+                "viewport": {"width": 1280, "height": 800},
+                "ignore_https_errors": self.config.ignore_https_errors,
+                "args": [
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-blink-features=AutomationControlled",
+                ],
+            }
+            proxy_cfg = _proxy_config(self.config.proxy)
+            if proxy_cfg:
+                kwargs["proxy"] = proxy_cfg
+            if self.config.browser_executable_path:
+                kwargs["executable_path"] = self.config.browser_executable_path
+            elif self.config.browser_channel:
+                kwargs["channel"] = self.config.browser_channel
+            self.context = self._pw.chromium.launch_persistent_context(str(self.profile_dir), **kwargs)
+            pages = [p for p in self.context.pages if not p.is_closed()]
+            self.page = pages[0] if pages else self.context.new_page()
+            return self
+        except Exception:
+            self._release()
+            raise
+
+    def _release(self) -> None:
+        try:
+            if self.context:
+                self.context.close()
+        except Exception:
+            pass
+        try:
+            if self._pw:
+                self._pw.stop()
+        except Exception:
+            pass
+        self.context = None
+        self.page = None
+        self._pw = None
+        if self._locked:
+            self._locked = False
+            self._lock.release()
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._release()
+
+    # -- 页面工具 -----------------------------------------------------------
+    def pages(self) -> list:
+        if not self.context:
+            return []
+        return [p for p in self.context.pages if not p.is_closed()]
+
+    def active_page(self):
+        pages = self.pages()
+        return pages[-1] if pages else self.page
+
+    def goto(self, url: str, *, timeout_ms: int = 60000) -> None:
+        page = self.active_page()
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                page.wait_for_timeout(1200)
+                return
+            except Exception as exc:
+                last_exc = exc
+                if not any(marker in str(exc) for marker in ("ERR_EMPTY_RESPONSE", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_RESET")):
+                    raise
+                page.wait_for_timeout(2000 * (attempt + 1))
+        raise last_exc  # type: ignore[misc]
+
+    def screenshot(self, label: str) -> str:
+        try:
+            shots = self.config.resolved_profile_root() / "_screenshots"
+            shots.mkdir(parents=True, exist_ok=True)
+            path = shots / f"{profile_key(self.email)}-{label}-{int(time.time())}.png"
+            self.active_page().screenshot(path=str(path))
+            return str(path)
+        except Exception:
+            return ""
+
+    def cookies(self, domain_substrings: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        if not self.context:
+            return []
+        result = []
+        for cookie in self.context.cookies():
+            domain = str(cookie.get("domain") or "")
+            if domain_substrings and not any(part in domain for part in domain_substrings):
+                continue
+            result.append(dict(cookie))
+        return result
+
+    def cookie_header(self, domain_substrings: tuple[str, ...] = ()) -> str:
+        pairs = {}
+        for cookie in self.cookies(domain_substrings):
+            name = str(cookie.get("name") or "")
+            if name:
+                pairs[name] = str(cookie.get("value") or "")
+        return "; ".join(f"{name}={value}" for name, value in pairs.items())
+
+
+# ---------------------------------------------------------------------------
+# Google 登录状态机
+# ---------------------------------------------------------------------------
+
+# 登录后/登录中可直接跳过的提示（开通 2FA、恢复邮箱/电话、个性化等）
+_SKIP_TEXTS = (
+    "Not now", "Skip", "No thanks", "Remind me later", "Maybe later", "Do this later",
+    "以后再说", "跳过", "暂不", "不是现在", "稍后再说", "不用了",
+)
+_AGREE_TEXTS = ("I agree", "Agree", "同意", "接受")
+_STAY_SIGNED_IN_TEXTS = ("Yes", "是")
+
+_BLOCKER_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("wrong_password", ("wrong password", "密码错误", "incorrect password")),
+    ("account_not_found", ("couldn't find your google account", "找不到您的 google 帐号", "找不到您的 google 账号")),
+    ("account_disabled", ("account has been disabled", "帐号已被停用", "账号已被停用", "account is disabled")),
+    ("browser_not_secure", ("this browser or app may not be secure", "此浏览器或应用可能不安全", "couldn't sign you in")),
+    ("captcha_required", ("type the text you hear", "enter the characters", "unusual traffic", "异常流量", "请输入您听到的文字")),
+    ("phone_verification_required", ("verify it's you", "验证您的身份", "confirm your recovery phone", "enter a phone number")),
+    ("two_factor_required", (
+        "2-step verification", "两步验证", "enter a code", "输入验证码",
+        "tap yes", "点按“是”", "authenticator", "get a verification code",
+    )),
+)
+
+
+def classify_google_page(url: str, text: str, email: str = "") -> str:
+    """纯函数分类（可单测）：logged_in / identifier / password / skip_prompt /
+    consent / 各种 blocker / unknown。"""
+    lowered_url = str(url or "").lower()
+    lowered = str(text or "").lower()
+    if "/interstitials/" in lowered_url or "enroll into 2-step" in lowered or "will soon enforce" in lowered:
+        return "skip_prompt"
+    if "myaccount.google.com" in lowered_url or "mail.google.com" in lowered_url:
+        if "/signin" not in lowered_url and "servicelogin" not in lowered_url:
+            return "logged_in"
+    # 开通 2FA 的推销页优先于 two_factor blocker：有跳过按钮就是提示页。
+    has_skip = any(t.lower() in lowered for t in _SKIP_TEXTS)
+    if has_skip and any(
+        marker in lowered
+        for marker in (
+            "2-step verification", "两步验证", "recovery email", "recovery phone",
+            "辅助邮箱", "辅助电话", "protect your account", "保护您的帐号", "保护您的账号",
+            "add a phone number", "personalize", "个性化",
+        )
+    ):
+        return "skip_prompt"
+    for state, markers in _BLOCKER_PATTERNS:
+        if any(marker in lowered for marker in markers):
+            # 密码页上也可能出现 "2-Step Verification" 字样脚注；有密码框时不算 blocker，
+            # 由调用方结合 DOM 判断，这里只按文本走。
+            return state
+    if "accounts.google.com" in lowered_url:
+        if "signin/identifier" in lowered_url or "signin/v2/identifier" in lowered_url:
+            return "identifier"
+        if "challenge/pwd" in lowered_url or "signin/challenge" in lowered_url:
+            return "password"
+        if "oauth" in lowered_url or "consent" in lowered_url:
+            return "consent"
+        if has_skip:
+            return "skip_prompt"
+    return "unknown"
+
+
+def _page_text(page) -> str:
+    try:
+        return page.evaluate("() => document.body ? document.body.innerText : ''") or ""
+    except Exception:
+        return ""
+
+
+def _click_text(page, texts: tuple[str, ...], *, timeout_ms: int = 2500) -> str:
+    """按可见文本点击按钮/链接，返回命中的文本。"""
+    for text in texts:
+        for selector in (
+            f'button:has-text("{text}")',
+            f'[role="button"]:has-text("{text}")',
+            f'a:has-text("{text}")',
+        ):
+            try:
+                matches = page.locator(selector)
+                for index in range(min(matches.count(), 6)):
+                    locator = matches.nth(index)
+                    if not locator.is_visible():
+                        continue
+                    label = (locator.inner_text(timeout=800) or "").strip()
+                    if len(label) > 40:
+                        continue
+                    locator.click(timeout=timeout_ms)
+                    page.wait_for_timeout(900)
+                    return text
+            except Exception:
+                continue
+    return ""
+
+
+def _click_button_text(page, texts: tuple[str, ...]) -> str:
+    """只点真正的按钮（button / role=button），文本精确或短文本包含匹配。
+
+    站点页脚常有 "Get it on Google Play" 之类外链，宽松 has-text 会误点。
+    """
+    for text in texts:
+        try:
+            locator = page.get_by_role("button", name=text, exact=True).first
+            if locator.count() and locator.is_visible():
+                locator.click(timeout=3000)
+                page.wait_for_timeout(1200)
+                return text
+        except Exception:
+            pass
+    for text in texts:
+        try:
+            locator = page.locator(f'button:has-text("{text}"), [role="button"]:has-text("{text}")').first
+            if locator.count() and locator.is_visible():
+                label = (locator.inner_text(timeout=1000) or "").strip()
+                if len(label) <= 40 and text.lower() in label.lower():
+                    locator.click(timeout=3000)
+                    page.wait_for_timeout(1200)
+                    return text
+        except Exception:
+            continue
+    return ""
+
+
+def _click_exact_text(page, texts: tuple[str, ...]) -> str:
+    """按精确可见文本点击（很多站点 Login 是 div/span，不是 button/a）。"""
+    for text in texts:
+        try:
+            matches = page.get_by_text(text, exact=True)
+            for index in range(min(matches.count(), 6)):
+                locator = matches.nth(index)
+                if locator.is_visible():
+                    locator.click(timeout=3000)
+                    page.wait_for_timeout(1200)
+                    return text
+        except Exception:
+            continue
+    return ""
+
+
+def _type_into(page, selector: str, value: str) -> bool:
+    try:
+        locator = page.locator(selector).first
+        if not locator.count() or not locator.is_visible():
+            return False
+        locator.click(timeout=3000)
+        locator.fill("")
+        locator.press_sequentially(value, delay=45)
+        page.wait_for_timeout(350)
+        return True
+    except Exception:
+        return False
+
+
+@dataclass
+class GoogleLoginResult:
+    ok: bool
+    state: str
+    email: str
+    profile_dir: str
+    message: str = ""
+    screenshot: str = ""
+    trace: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "state": self.state,
+            "email": self.email,
+            "profile_dir": self.profile_dir,
+            "message": self.message,
+            "screenshot": self.screenshot,
+            "trace": self.trace,
+        }
+
+
+def _verify_logged_in(browser: GoogleProfileBrowser, email: str) -> bool:
+    """打开 myaccount 确认会话真的建立（而不是停在半路页面）。"""
+    try:
+        browser.goto(GOOGLE_MYACCOUNT_URL, timeout_ms=45000)
+    except Exception:
+        return False
+    page = browser.active_page()
+    url = page.url or ""
+    if "accounts.google.com" in url and ("signin" in url or "ServiceLogin" in url):
+        return False
+    if classify_google_page(url, _page_text(page), email) == "skip_prompt":
+        if _click_text(page, _SKIP_TEXTS):
+            page.wait_for_timeout(1800)
+            url = page.url or ""
+            if "accounts.google.com" in url and "signin" in url:
+                return False
+    text = _page_text(page)
+    if email and email.lower() in text.lower():
+        return True
+    return "myaccount.google.com" in url and "google account" in text.lower()
+
+
+def login_google(
+    email: str,
+    password: str,
+    config: GoogleProfileConfig,
+    *,
+    log_fn: Callable[[str], None] = print,
+    browser: GoogleProfileBrowser | None = None,
+) -> GoogleLoginResult:
+    """在持久 profile 里登录 Google。已登录则直接复用会话。
+
+    ``browser`` 传入时在该已打开的 profile 上操作（保活/授权复用），
+    否则自开自关。
+    """
+    if browser is not None:
+        return _login_google_in_browser(browser, email, password, config, log_fn=log_fn)
+    with GoogleProfileBrowser(email, config, log_fn=log_fn) as opened:
+        return _login_google_in_browser(opened, email, password, config, log_fn=log_fn)
+
+
+def _login_google_in_browser(
+    browser: GoogleProfileBrowser,
+    email: str,
+    password: str,
+    config: GoogleProfileConfig,
+    *,
+    log_fn: Callable[[str], None],
+) -> GoogleLoginResult:
+    trace: list[str] = []
+
+    def finish(ok: bool, state: str, message: str) -> GoogleLoginResult:
+        shot = "" if ok else browser.screenshot(state)
+        _write_profile_meta(
+            browser.profile_dir,
+            {
+                "email": email,
+                "google_state": state,
+                "google_last_login_at": utcnow_iso() if ok else read_profile_meta(email, config).get("google_last_login_at", ""),
+                "google_last_checked_at": utcnow_iso(),
+                "google_last_message": message,
+            },
+        )
+        log_fn(f"Google 登录 {email}: {state} {message}".strip())
+        return GoogleLoginResult(
+            ok=ok, state=state, email=email,
+            profile_dir=str(browser.profile_dir), message=message,
+            screenshot=shot, trace=trace,
+        )
+
+    # 1) 先看 profile 里是否已有有效会话
+    if _verify_logged_in(browser, email):
+        trace.append("already_logged_in")
+        return finish(True, "logged_in", "profile 已有 Google 会话，直接复用")
+
+    if not password:
+        return finish(False, "password_missing", "profile 无会话且未提供密码")
+
+    # 2) 走登录页状态机
+    try:
+        browser.goto(GOOGLE_SIGNIN_URL)
+    except Exception as exc:
+        return finish(False, "navigation_failed", f"打开 Google 登录页失败: {exc}")
+
+    deadline = time.time() + config.login_timeout_seconds
+    entered_email = False
+    entered_password = False
+    last_state = ""
+    stall_rounds = 0
+    while time.time() < deadline:
+        page = browser.active_page()
+        url = page.url or ""
+        text = _page_text(page)
+        state = classify_google_page(url, text, email)
+        if state != last_state:
+            trace.append(state)
+            log_fn(f"Google 登录页状态: {state} ({url[:90]})")
+            last_state = state
+            stall_rounds = 0
+        else:
+            stall_rounds += 1
+
+        if state == "logged_in":
+            if _verify_logged_in(browser, email):
+                return finish(True, "logged_in", "Google 登录成功，profile 会话已保存")
+            browser.goto(GOOGLE_SIGNIN_URL)
+            continue
+
+        if state == "identifier" or (not entered_email and page.locator('#identifierId').count()):
+            # Google 标识符框是 type=text name=identifier（不是 type=email）
+            if _type_into(page, '#identifierId, input[name="identifier"], input[type="email"]', email):
+                entered_email = True
+                if not _click_text(page, ("Next", "下一步")):
+                    page.keyboard.press("Enter")
+                page.wait_for_timeout(1800)
+                continue
+
+        if state == "password" or page.locator('input[type="password"]:visible').count():
+            # 密码框存在时，文本里的 2FA 字样多半是脚注，不当 blocker
+            if entered_password and state in {"wrong_password"}:
+                return finish(False, "wrong_password", "Google 提示密码错误")
+            if _type_into(page, 'input[type="password"]:visible', password):
+                entered_password = True
+                if not _click_text(page, ("Next", "下一步")):
+                    page.keyboard.press("Enter")
+                page.wait_for_timeout(2200)
+                continue
+
+        if state == "skip_prompt":
+            clicked = _click_text(page, _SKIP_TEXTS)
+            if clicked:
+                trace.append(f"skip:{clicked}")
+                page.wait_for_timeout(1500)
+                continue
+
+        if state in {
+            "wrong_password", "account_not_found", "account_disabled",
+            "browser_not_secure", "captcha_required",
+            "phone_verification_required", "two_factor_required",
+        }:
+            messages = {
+                "wrong_password": "Google 提示密码错误",
+                "account_not_found": "Google 找不到该账号",
+                "account_disabled": "Google 账号已被停用",
+                "browser_not_secure": "Google 拒绝此浏览器登录（自动化特征），需换浏览器通道/代理后重试",
+                "captcha_required": "Google 要求输入验证码字符，需人工或验证码服务接手",
+                "phone_verification_required": "Google 要求电话验证，后续再接",
+                "two_factor_required": "Google 要求两步验证（输码/手机确认），后续再接",
+            }
+            return finish(False, state, messages[state])
+
+        # 通用推进：同意条款 / 保持登录 / 跳过提示 / 继续
+        clicked = (
+            _click_text(page, _AGREE_TEXTS)
+            or _click_text(page, _SKIP_TEXTS)
+            or _click_text(page, ("Continue", "继续", "Done", "完成", "Confirm", "确认"))
+        )
+        if clicked:
+            trace.append(f"click:{clicked}")
+            page.wait_for_timeout(1500)
+            continue
+        if "stay signed in" in text.lower() or "保持登录" in text:
+            if _click_text(page, _STAY_SIGNED_IN_TEXTS):
+                trace.append("stay_signed_in:yes")
+                page.wait_for_timeout(1500)
+                continue
+
+        if stall_rounds >= 8:
+            break
+        page.wait_for_timeout(1200)
+
+    # 超时前最后验一次（可能已登录但停在未知页）
+    if _verify_logged_in(browser, email):
+        return finish(True, "logged_in", "Google 登录成功，profile 会话已保存")
+    return finish(False, last_state or "timeout", "Google 登录流程未完成（见截图与 trace）")
+
+
+def keepalive_google(
+    email: str,
+    password: str,
+    config: GoogleProfileConfig,
+    *,
+    log_fn: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """保活一次：用 profile 打开 myaccount + Gmail 刷新会话；失效则按配置重登。"""
+    with GoogleProfileBrowser(email, config, log_fn=log_fn) as browser:
+        alive = _verify_logged_in(browser, email)
+        relogged = False
+        state = "logged_in" if alive else "session_expired"
+        message = "会话有效，已刷新" if alive else "会话已失效"
+        if alive:
+            try:
+                browser.goto(GOOGLE_MAIL_URL, timeout_ms=45000)
+                browser.active_page().wait_for_timeout(2500)
+            except Exception as exc:
+                message = f"myaccount 有效，但 Gmail 刷新失败: {exc}"
+        elif config.keepalive_relogin and password:
+            result = _login_google_in_browser(browser, email, password, config, log_fn=log_fn)
+            alive = result.ok
+            relogged = result.ok
+            state = result.state
+            message = f"会话失效后自动重登: {result.message}"
+        _write_profile_meta(
+            browser.profile_dir,
+            {
+                "email": email,
+                "google_state": state,
+                "google_last_keepalive_at": utcnow_iso(),
+                "google_last_checked_at": utcnow_iso(),
+                "google_last_message": message,
+            },
+        )
+        log_fn(f"Google 保活 {email}: {state} {message}")
+        return {
+            "ok": alive,
+            "state": state,
+            "email": email,
+            "profile_dir": str(browser.profile_dir),
+            "relogged": relogged,
+            "message": message,
+            "last_keepalive_at": utcnow_iso(),
+        }
+
+
+# ---------------------------------------------------------------------------
+# 用 profile 授权登录站点（如 freebeat.ai）
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SitePreset:
+    name: str
+    url: str
+    signin_texts: tuple[str, ...] = ("Sign in", "Log in", "Login", "登录")
+    google_texts: tuple[str, ...] = (
+        "Continue with Google", "Sign in with Google", "Log in with Google",
+        "Google", "使用 Google", "通过 Google",
+    )
+    success_host: str = ""
+    cookie_domains: tuple[str, ...] = ()
+    token_cookie_names: tuple[str, ...] = ("authToken", "accessToken", "access_token", "token", "session_token")
+
+
+SITE_PRESETS: dict[str, SitePreset] = {
+    "freebeat": SitePreset(
+        name="freebeat",
+        url="https://freebeat.ai/",
+        success_host="freebeat.ai",
+        cookie_domains=("freebeat.ai", "freebeatfit.com"),
+    ),
+}
+
+
+def is_cloudflare_challenge(url: str, title: str, text: str) -> bool:
+    lowered = f"{title}\n{text}".lower()
+    return (
+        "__cf_chl" in str(url or "")
+        or "just a moment" in lowered
+        or "请稍候" in lowered
+        or "verify you are human" in lowered
+        or "正在进行安全验证" in lowered
+        or "checking your browser" in lowered
+    )
+
+
+def _load_cf_hook(spec: str) -> Callable[..., bool] | None:
+    """google_cf_hook = 'module:function'，用户已有过 CF 代码的挂载点。
+
+    约定：hook(page, context, log_fn) -> bool（True 表示已通过验证）。
+    """
+    if not spec or ":" not in spec:
+        return None
+    module_name, _, func_name = spec.partition(":")
+    module = importlib.import_module(module_name.strip())
+    hook = getattr(module, func_name.strip())
+    if not callable(hook):
+        raise ValueError(f"google_cf_hook 不是可调用对象: {spec}")
+    return hook
+
+
+def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfig, log_fn) -> bool:
+    """CF 卡点：先等自愈，再调用户 hook；返回是否已离开验证页。"""
+    page = browser.active_page()
+    deadline = time.time() + max(0, config.cf_wait_seconds)
+    while time.time() < deadline:
+        if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
+            return True
+        page.wait_for_timeout(2000)
+    if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
+        return True
+    hook = _load_cf_hook(config.cf_hook)
+    if hook is not None:
+        log_fn("命中 Cloudflare 验证，调用 google_cf_hook…")
+        try:
+            if hook(page, browser.context, log_fn):
+                page.wait_for_timeout(2000)
+                return not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page))
+        except Exception as exc:
+            log_fn(f"google_cf_hook 执行失败: {exc}")
+    return False
+
+
+def _select_google_account(browser: GoogleProfileBrowser, email: str, log_fn) -> bool:
+    """Google 账号选择器里点目标邮箱；没有选择器返回 False。"""
+    page = browser.active_page()
+    if "accounts.google.com" not in (page.url or ""):
+        return False
+    for selector in (f'[data-email="{email}"]', f'[data-identifier="{email}"]'):
+        try:
+            locator = page.locator(selector).first
+            if locator.count() and locator.is_visible():
+                locator.click(timeout=3000)
+                page.wait_for_timeout(1800)
+                log_fn(f"Google 账号选择器已选 {email}")
+                return True
+        except Exception:
+            continue
+    try:
+        locator = page.get_by_text(email, exact=False).first
+        if locator.count() and locator.is_visible():
+            locator.click(timeout=3000)
+            page.wait_for_timeout(1800)
+            log_fn(f"Google 账号选择器已选 {email}")
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def authorize_site(
+    email: str,
+    password: str,
+    config: GoogleProfileConfig,
+    *,
+    site: str = "freebeat",
+    url: str = "",
+    log_fn: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """用已登录 Google 的 profile 授权登录目标站，提取站点 cookie/token。"""
+    preset = SITE_PRESETS.get(str(site or "").strip().lower())
+    if preset is None:
+        if not url:
+            raise ValueError(f"未知站点预置: {site}（可传 url 走通用流程）")
+        host = urlparse(url).hostname or ""
+        preset = SitePreset(name=str(site or host), url=url, success_host=host, cookie_domains=(host,) if host else ())
+    elif url:
+        preset = SitePreset(
+            name=preset.name, url=url, signin_texts=preset.signin_texts,
+            google_texts=preset.google_texts, success_host=preset.success_host,
+            cookie_domains=preset.cookie_domains, token_cookie_names=preset.token_cookie_names,
+        )
+
+    trace: list[str] = []
+    with GoogleProfileBrowser(email, config, log_fn=log_fn) as browser:
+        # 1) 确保 Google 会话在 profile 里（没有就先登录）
+        login = _login_google_in_browser(browser, email, password, config, log_fn=log_fn)
+        trace.extend(login.trace)
+        if not login.ok:
+            return {
+                "ok": False, "state": login.state, "site": preset.name, "email": email,
+                "message": f"Google 登录未完成，无法授权 {preset.name}: {login.message}",
+                "screenshot": login.screenshot, "trace": trace,
+            }
+
+        # 2) 打开站点，走 Sign in -> Google -> 选账号 -> 同意
+        try:
+            browser.goto(preset.url)
+        except Exception as exc:
+            # ERR_EMPTY_RESPONSE 多为站点 Cloudflare Bot Fight 直接断连接
+            blocked = any(m in str(exc) for m in ("ERR_EMPTY_RESPONSE", "ERR_CONNECTION_CLOSED"))
+            return {
+                "ok": False,
+                "state": "challenge_required" if blocked else "navigation_failed",
+                "site": preset.name, "email": email,
+                "message": (
+                    f"打开 {preset.url} 被站点断开连接（疑似 Cloudflare 风控）；"
+                    "换账号代理或配置 google_cf_hook 挂载已有过验证代码后重试"
+                    if blocked else f"打开 {preset.url} 失败: {exc}"
+                ),
+                "screenshot": browser.screenshot("site-nav-failed"), "trace": trace,
+            }
+
+        deadline = time.time() + config.login_timeout_seconds
+        clicked_signin = False
+        clicked_google = False
+        went_through_google = False
+        signin_attempts = 0
+        signin_clicked_at = 0.0
+        last_progress = time.time()
+        last_state = ""
+        while time.time() < deadline:
+            page = browser.active_page()
+            current_url = page.url or ""
+            text = _page_text(page)
+            title = ""
+            try:
+                title = page.title()
+            except Exception:
+                pass
+
+            if is_cloudflare_challenge(current_url, title, text):
+                trace.append("cloudflare_challenge")
+                if not _handle_cloudflare(browser, config, log_fn):
+                    shot = browser.screenshot("cloudflare")
+                    _write_profile_meta(browser.profile_dir, {
+                        "email": email,
+                        f"site_{preset.name}_state": "challenge_required",
+                        f"site_{preset.name}_checked_at": utcnow_iso(),
+                    })
+                    return {
+                        "ok": False, "state": "challenge_required", "site": preset.name,
+                        "email": email,
+                        "message": (
+                            f"{preset.name} 命中 Cloudflare 验证且未自愈；"
+                            "可配置 google_cf_hook 挂载已有过验证代码后重试"
+                        ),
+                        "screenshot": shot, "trace": trace,
+                    }
+                continue
+
+            on_google = "accounts.google.com" in current_url
+            if on_google:
+                went_through_google = True
+            host = urlparse(current_url).hostname or ""
+            on_site = bool(preset.success_host) and (
+                host == preset.success_host or host.endswith("." + preset.success_host)
+            )
+
+            if on_google:
+                if _select_google_account(browser, email, log_fn):
+                    trace.append("google_account_selected")
+                    continue
+                state = classify_google_page(current_url, text, email)
+                if state != last_state:
+                    trace.append(f"google:{state}")
+                    last_state = state
+                if state in {"two_factor_required", "phone_verification_required", "captcha_required"}:
+                    return {
+                        "ok": False, "state": state, "site": preset.name, "email": email,
+                        "message": f"授权 {preset.name} 时 Google 要求额外验证（{state}），后续再接",
+                        "screenshot": browser.screenshot(state), "trace": trace,
+                    }
+                clicked = (
+                    _click_text(page, ("Continue", "继续", "Allow", "允许"))
+                    or _click_text(page, _SKIP_TEXTS)
+                    or _click_text(page, _AGREE_TEXTS)
+                )
+                if clicked:
+                    trace.append(f"google_click:{clicked}")
+                    continue
+                page.wait_for_timeout(1200)
+                continue
+
+            if on_site:
+                if "on_site" not in trace:
+                    trace.append("on_site")
+                    log_fn(f"{preset.name} 页面已打开: {current_url[:80]}")
+                # 已回到站点：有 token cookie 或页面不再有 Sign in 入口即视为登录
+                cookies = browser.cookies(preset.cookie_domains)
+                token = ""
+                for cookie in cookies:
+                    if str(cookie.get("name") or "") in preset.token_cookie_names and cookie.get("value"):
+                        token = str(cookie["value"])
+                        break
+                has_signin = any(t.lower() in text.lower() for t in ("sign in", "log in", "登录"))
+                if token or (went_through_google and not has_signin):
+                    cookie_header = browser.cookie_header(preset.cookie_domains)
+                    _write_profile_meta(browser.profile_dir, {
+                        "email": email,
+                        f"site_{preset.name}_state": "authorized",
+                        f"site_{preset.name}_authorized_at": utcnow_iso(),
+                    })
+                    log_fn(f"{preset.name} 授权登录成功: {email}（token {'有' if token else '无，靠 cookie 会话'}）")
+                    return {
+                        "ok": True, "state": "authorized", "site": preset.name, "email": email,
+                        "message": f"{preset.name} 已通过 Google 授权登录",
+                        "token": token,
+                        "cookies": cookies,
+                        "cookie_header": cookie_header,
+                        "final_url": current_url,
+                        "trace": trace,
+                    }
+                if not clicked_signin and signin_attempts < 4:
+                    clicked = (
+                        _click_button_text(page, preset.signin_texts)
+                        or _click_exact_text(page, preset.signin_texts)
+                        or _click_text(page, preset.signin_texts)
+                    )
+                    if clicked:
+                        clicked_signin = True
+                        signin_attempts += 1
+                        signin_clicked_at = time.time()
+                        last_progress = time.time()
+                        trace.append(f"signin:{clicked}")
+                        continue
+                if not clicked_google:
+                    clicked = _click_button_text(page, preset.google_texts) or (
+                        _click_exact_text(page, preset.google_texts) if clicked_signin else ""
+                    )
+                    if clicked:
+                        clicked_google = True
+                        last_progress = time.time()
+                        trace.append(f"google_button:{clicked}")
+                        page.wait_for_timeout(2000)
+                        continue
+                    # 点了 Sign in 却没出现 Google 按钮（误点/弹窗未开）：重置重试
+                    if clicked_signin and time.time() - signin_clicked_at > 12:
+                        clicked_signin = False
+                        trace.append("signin_retry")
+                if time.time() - last_progress > 75:
+                    break
+                page.wait_for_timeout(1500)
+                continue
+
+            page.wait_for_timeout(1200)
+
+        return {
+            "ok": False, "state": "timeout", "site": preset.name, "email": email,
+            "message": f"{preset.name} 授权流程超时（见截图与 trace）",
+            "screenshot": browser.screenshot("authorize-timeout"), "trace": trace,
+        }

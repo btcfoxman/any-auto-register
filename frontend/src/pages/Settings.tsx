@@ -346,6 +346,32 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
     }],
   },
   {
+    id: 'google', label: 'Google 授权邮箱', icon: Mail,
+    sections: [{
+      section: 'tkvip 取号',
+      desc: '从 tkhao.vip 按商品/规格下单获取已授权 Gmail 账号（卡密 邮箱|密码），入库后自动在专属 profile 登录 Google。',
+      items: [
+        { key: 'google_tkvip_base_url', label: '接口地址', placeholder: 'https://www.tkhao.vip' },
+        { key: 'google_tkvip_api_key', label: 'API Key', secret: true },
+        { key: 'google_tkvip_goods_id', label: '商品 ID', placeholder: '3283' },
+        { key: 'google_tkvip_sub_id', label: '规格 ID', placeholder: '4765' },
+      ],
+    }, {
+      section: 'Profile 登录与保活',
+      desc: '每个 Google 账号一个持久浏览器 profile（默认 data/google_profiles），后台周期性打开刷新会话，失效时自动重登；登录中的开通两步验证等提示自动跳过。',
+      items: [
+        { key: 'google_profile_root', label: 'Profile 根目录', placeholder: 'data/google_profiles' },
+        { key: 'google_browser_headless', label: '无头浏览器', placeholder: 'true' },
+        { key: 'google_proxy_url', label: '浏览器代理', placeholder: 'http://127.0.0.1:7890' },
+        { key: 'google_keepalive_enabled', label: '启用自动保活', placeholder: 'true' },
+        { key: 'google_keepalive_interval_seconds', label: '保活间隔秒数', placeholder: '21600' },
+        { key: 'google_keepalive_relogin', label: '失效自动重登', placeholder: 'true' },
+        { key: 'google_cf_hook', label: 'CF 验证钩子(module:function)', placeholder: '' },
+        { key: 'google_cf_wait_seconds', label: 'CF 自愈等待秒数', placeholder: '25' },
+      ],
+    }],
+  },
+  {
     id: 'freebeat', label: 'Freebeat', icon: Shield,
     sections: [{
       section: '自动签到',

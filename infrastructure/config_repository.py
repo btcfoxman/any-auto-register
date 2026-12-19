@@ -57,6 +57,14 @@ class ConfigRepository:
         "imgs2api_url", "imgs2api_api_key", "imgs2api_max_concurrency",
         "imgs2api_auto_sync_after_register", "imgs2api_enable_auto_maintenance", "imgs2api_proxy_host_override",
         "account_low_quota_delete_ranges",
+        "google_tkvip_base_url", "google_tkvip_api_key",
+        "google_tkvip_goods_id", "google_tkvip_sub_id",
+        "google_profile_root", "google_browser_headless", "google_proxy_url",
+        "google_browser_executable_path", "google_browser_channel",
+        "google_login_timeout_seconds",
+        "google_keepalive_enabled", "google_keepalive_interval_seconds",
+        "google_keepalive_relogin",
+        "google_cf_hook", "google_cf_wait_seconds", "google_ignore_https_errors",
     }
 
     def __init__(self, definitions: ProviderDefinitionsRepository | None = None):

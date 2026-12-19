@@ -1,0 +1,321 @@
+"""Google 授权邮箱应用服务：取号/导入入库、登录、保活、站点授权。
+
+账号以 platform="google" 存入现有 accounts 表（邮箱+密码），profile 目录
+与状态记在 overview 的 google_* 字段；授权 freebeat 成功后把站点账号以
+platform="freebeat" 入库并走现有保活/同步链路。
+"""
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from sqlmodel import Session, select
+
+from application.accounts import AccountsService
+from core.db import AccountModel, engine
+from core.google_profile import (
+    GoogleProfileConfig,
+    TkvipClient,
+    authorize_site,
+    keepalive_google,
+    login_google,
+    parse_account_lines,
+    profile_dir_for,
+    read_profile_meta,
+    utcnow_iso,
+)
+from domain.accounts import AccountCreateCommand, AccountUpdateCommand
+
+GOOGLE_PLATFORM = "google"
+
+
+class GoogleAccountsService:
+    def __init__(self, accounts: AccountsService | None = None):
+        self.accounts = accounts or AccountsService()
+
+    # -- 基础 ---------------------------------------------------------------
+    def _config(self, overrides: dict[str, Any] | None = None) -> GoogleProfileConfig:
+        return GoogleProfileConfig.from_store(overrides)
+
+    def _find(self, email: str, platform: str = GOOGLE_PLATFORM) -> AccountModel | None:
+        with Session(engine) as session:
+            return session.exec(
+                select(AccountModel)
+                .where(AccountModel.platform == platform)
+                .where(AccountModel.email == email)
+                .order_by(AccountModel.updated_at.desc(), AccountModel.id.desc())
+            ).first()
+
+    def _get_model(self, account_id: int) -> AccountModel:
+        with Session(engine) as session:
+            model = session.get(AccountModel, int(account_id))
+            if not model or model.platform != GOOGLE_PLATFORM:
+                raise ValueError("Google 账号不存在")
+            session.expunge(model)
+            return model
+
+    def upsert_google_account(
+        self,
+        email: str,
+        password: str,
+        *,
+        source: str,
+        order_sn: str = "",
+        extra: str = "",
+        config: GoogleProfileConfig | None = None,
+    ) -> dict[str, Any]:
+        config = config or self._config()
+        overview = {
+            "google_source": source,
+            "google_order_sn": order_sn,
+            "google_card_extra": extra,
+            "google_profile_dir": str(profile_dir_for(email, config)),
+            "google_state": "acquired",
+            "google_acquired_at": utcnow_iso(),
+        }
+        existing = self._find(email)
+        if existing and existing.id:
+            account = self.accounts.update_account(
+                int(existing.id),
+                AccountUpdateCommand(password=password, overview=overview),
+            )
+        else:
+            account = self.accounts.create_account(
+                AccountCreateCommand(
+                    platform=GOOGLE_PLATFORM,
+                    email=email,
+                    password=password,
+                    lifecycle_status="registered",
+                    overview=overview,
+                )
+            )
+        return self._public(account)
+
+    @staticmethod
+    def _public(account: dict[str, Any] | None) -> dict[str, Any]:
+        data = dict(account or {})
+        data.pop("password", None)
+        data.pop("primary_token", None)
+        data.pop("credentials", None)
+        return data
+
+    def list_google_accounts(self) -> list[dict[str, Any]]:
+        config = self._config()
+        with Session(engine) as session:
+            models = session.exec(
+                select(AccountModel)
+                .where(AccountModel.platform == GOOGLE_PLATFORM)
+                .order_by(AccountModel.updated_at.desc(), AccountModel.id.desc())
+            ).all()
+            ids = [int(m.id or 0) for m in models if m.id]
+        result = []
+        for account_id in ids:
+            account = self._public(self.accounts.get_account(account_id))
+            email = str(account.get("email") or "")
+            account["profile_meta"] = read_profile_meta(email, config)
+            account["profile_dir"] = str(profile_dir_for(email, config))
+            account["profile_exists"] = profile_dir_for(email, config).is_dir()
+            result.append(account)
+        return result
+
+    def _save_overview(self, account_id: int, updates: dict[str, Any]) -> None:
+        self.accounts.update_account(account_id, AccountUpdateCommand(overview=updates))
+
+    # -- 取号 / 导入 ----------------------------------------------------------
+    def acquire(
+        self,
+        *,
+        quantity: int = 1,
+        login_after: bool = True,
+        overrides: dict[str, Any] | None = None,
+        log_fn: Callable[[str], None] = print,
+    ) -> dict[str, Any]:
+        """tkvip 下单取号（默认商品 3283 / 规格 4765）-> 入库 -> 逐个登录建 profile。"""
+        config = self._config(overrides)
+        client = TkvipClient(config.tkvip_base_url, config.tkvip_api_key)
+        acquired = client.acquire(
+            goods_id=config.tkvip_goods_id,
+            sub_id=config.tkvip_sub_id,
+            quantity=max(1, min(int(quantity or 1), 50)),
+            log_fn=log_fn,
+        )
+        accounts = []
+        for card in acquired["cards"]:
+            account = self.upsert_google_account(
+                card["email"], card["password"],
+                source="tkvip", order_sn=acquired["order_sn"],
+                extra=card.get("extra", ""), config=config,
+            )
+            if login_after:
+                account["login"] = self.login_account(int(account["id"]), overrides=overrides, log_fn=log_fn)
+            accounts.append(account)
+        return {"ok": True, "order_sn": acquired["order_sn"], "accounts": accounts}
+
+    def import_accounts(
+        self,
+        text: str,
+        *,
+        login_after: bool = True,
+        overrides: dict[str, Any] | None = None,
+        log_fn: Callable[[str], None] = print,
+    ) -> dict[str, Any]:
+        """手动导入 邮箱|密码（account.txt 同款），可立即登录建 profile。"""
+        config = self._config(overrides)
+        cards = parse_account_lines(text)
+        accounts = []
+        for card in cards:
+            account = self.upsert_google_account(
+                card["email"], card["password"], source="import",
+                extra=card.get("extra", ""), config=config,
+            )
+            if login_after:
+                account["login"] = self.login_account(int(account["id"]), overrides=overrides, log_fn=log_fn)
+            accounts.append(account)
+        return {"ok": True, "accounts": accounts}
+
+    # -- 登录 / 保活 ----------------------------------------------------------
+    def login_account(
+        self,
+        account_id: int,
+        *,
+        overrides: dict[str, Any] | None = None,
+        log_fn: Callable[[str], None] = print,
+    ) -> dict[str, Any]:
+        model = self._get_model(account_id)
+        config = self._config(overrides)
+        result = login_google(model.email, model.password or "", config, log_fn=log_fn)
+        data = result.to_dict()
+        self._save_overview(account_id, {
+            "google_state": result.state,
+            "google_profile_dir": result.profile_dir,
+            "google_last_login_at": utcnow_iso() if result.ok else "",
+            "google_last_checked_at": utcnow_iso(),
+            "google_last_message": result.message,
+            "valid": result.ok,
+        })
+        return data
+
+    def keepalive_account(
+        self,
+        account_id: int,
+        *,
+        overrides: dict[str, Any] | None = None,
+        log_fn: Callable[[str], None] = print,
+    ) -> dict[str, Any]:
+        model = self._get_model(account_id)
+        config = self._config(overrides)
+        result = keepalive_google(model.email, model.password or "", config, log_fn=log_fn)
+        self._save_overview(account_id, {
+            "google_state": result["state"],
+            "google_profile_dir": result["profile_dir"],
+            "google_last_keepalive_at": result["last_keepalive_at"],
+            "google_last_checked_at": utcnow_iso(),
+            "google_last_message": result["message"],
+            "valid": bool(result["ok"]),
+        })
+        return result
+
+    def due_keepalive_account_ids(self, config: GoogleProfileConfig | None = None) -> list[int]:
+        """后台保活扫描：profile 已存在且距上次保活超过间隔（或从未保活）的账号。"""
+        config = config or self._config()
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc)
+        due: list[int] = []
+        for account in self.list_google_accounts():
+            overview = dict(account.get("overview") or {})
+            if overview.get("google_keepalive_disabled"):
+                continue
+            if not account.get("profile_exists"):
+                continue
+            last = str(overview.get("google_last_keepalive_at") or "")
+            if not last:
+                due.append(int(account["id"]))
+                continue
+            try:
+                last_dt = datetime.fromisoformat(last.replace("Z", "+00:00"))
+            except ValueError:
+                due.append(int(account["id"]))
+                continue
+            if (now - last_dt).total_seconds() >= config.keepalive_interval_seconds:
+                due.append(int(account["id"]))
+        return due
+
+    # -- 站点授权 -------------------------------------------------------------
+    def authorize_account(
+        self,
+        account_id: int,
+        *,
+        site: str = "freebeat",
+        url: str = "",
+        overrides: dict[str, Any] | None = None,
+        log_fn: Callable[[str], None] = print,
+    ) -> dict[str, Any]:
+        model = self._get_model(account_id)
+        config = self._config(overrides)
+        result = authorize_site(
+            model.email, model.password or "", config,
+            site=site, url=url, log_fn=log_fn,
+        )
+        self._save_overview(account_id, {
+            f"google_site_{result['site']}_state": result["state"],
+            f"google_site_{result['site']}_checked_at": utcnow_iso(),
+            "google_last_message": result.get("message", ""),
+        })
+        if result.get("ok") and result["site"] == "freebeat":
+            result["freebeat_account"] = self._upsert_freebeat_account(model.email, result, log_fn=log_fn)
+        # cookie/token 已入库，不回传明文到 API 响应
+        result.pop("cookies", None)
+        result.pop("cookie_header", None)
+        if result.get("token"):
+            result["token_present"] = True
+            result.pop("token", None)
+        return result
+
+    def _upsert_freebeat_account(
+        self, email: str, auth_result: dict[str, Any], *, log_fn: Callable[[str], None]
+    ) -> dict[str, Any]:
+        token = str(auth_result.get("token") or "")
+        overview: dict[str, Any] = {
+            "source": "google_oauth",
+            "google_email": email,
+            "cookies": str(auth_result.get("cookie_header") or ""),
+            "cookie_header": str(auth_result.get("cookie_header") or ""),
+            "freebeat_cookies": auth_result.get("cookies") or [],
+            "authorized_at": utcnow_iso(),
+        }
+        if token:
+            overview.update({"access_token": token, "accessToken": token})
+        existing = self._find(email, platform="freebeat")
+        if existing and existing.id:
+            account = self.accounts.update_account(
+                int(existing.id),
+                AccountUpdateCommand(overview=overview, primary_token=token or None),
+            )
+            account_id = int(existing.id)
+        else:
+            account = self.accounts.create_account(
+                AccountCreateCommand(
+                    platform="freebeat", email=email, password="",
+                    lifecycle_status="registered", overview=overview,
+                    primary_token=token,
+                )
+            )
+            account_id = int(account["id"])
+        # 有 token 就立刻走现有 Freebeat 状态/保活同步链路验证一次
+        synced = False
+        if token:
+            try:
+                from infrastructure.platform_runtime import PlatformRuntime
+                from domain.actions import ActionExecutionCommand
+
+                outcome = PlatformRuntime().execute_action(
+                    ActionExecutionCommand(
+                        platform="freebeat", account_id=account_id,
+                        action_id="keepalive_sync", params={},
+                    ),
+                    log_fn=log_fn,
+                )
+                synced = bool(getattr(outcome, "ok", False))
+            except Exception as exc:
+                log_fn(f"Freebeat 授权后保活同步失败（账号已入库）: {exc}")
+        return {"id": account_id, "email": email, "keepalive_synced": synced}

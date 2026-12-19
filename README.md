@@ -99,6 +99,21 @@ Python 3.11+ / Node.js 18+,详见 [本地开发](#快速开始)。
 - **Any2API 联动**：注册完成后自动推送账号到 Any2API 网关，注册即可用
 - **平台扩展操作**：各平台可自定义操作（如 Kiro 账号切换、Trae Pro 升级链接生成）
 
+### Google 授权邮箱（tkvip 取号 + 持久 profile）
+
+从 tkhao.vip 按商品 `3283` / 规格 `4765` 下单获取已授权 Gmail 账号（卡密格式 `邮箱|密码`），
+入库后自动在该账号专属的持久浏览器 profile（默认 `data/google_profiles/<hash>/`，Docker 下随 `data/` 卷保留）里登录 Google；
+登录中出现的开通两步验证 / 添加恢复邮箱等提示自动跳过，真正的两步验证挑战以 `two_factor_required` 上报。
+后台保活服务周期性用同一 profile 打开 myaccount/Gmail 刷新会话（默认 6 小时，失效自动重登），
+并可通过账号动作或 API 用该 profile 授权登录站点（如 freebeat.ai，成功后 Freebeat 账号自动入库并走现有保活同步）。
+
+配置：设置页「Google 授权邮箱」填写 tkvip API Key（商品/规格已有默认值），其余为 profile/保活/代理选项；
+站点命中 Cloudflare 验证时先等待自愈，再调用 `google_cf_hook`（`module:function`，签名 `hook(page, context, log_fn) -> bool`）挂载已有过验证代码。
+
+API：`POST /api/google-accounts/acquire`（取号）、`POST /api/google-accounts/import`（导入 `邮箱|密码`）、
+`POST /api/google-accounts/{id}/login|keepalive|authorize`，或在账号列表对 Google 账号使用对应动作。
+
+
 ## 界面预览
 
 > 📸 *截图将随版本迭代持续更新。完整功能演示请查看 [桌面版下载](#桌面版下载) 实际体验。*

@@ -1,0 +1,208 @@
+"""Google 授权邮箱：卡密解析、tkvip 取号、登录页分类、保活到期判定。"""
+from __future__ import annotations
+
+import pytest
+
+from core.google_profile import (
+    DEFAULT_TKVIP_GOODS_ID,
+    DEFAULT_TKVIP_SUB_ID,
+    GoogleProfileConfig,
+    TkvipClient,
+    TkvipRejected,
+    classify_google_page,
+    is_cloudflare_challenge,
+    parse_account_lines,
+    parse_google_card,
+    parse_google_cards,
+    profile_dir_for,
+    profile_key,
+)
+
+
+def test_parse_pipe_card():
+    card = parse_google_card("zhanghaoxxx@gmail.com|mimayyy")
+    assert card == {"email": "zhanghaoxxx@gmail.com", "password": "mimayyy", "extra": ""}
+
+
+def test_parse_pipe_card_with_prefixes_and_extra():
+    card = parse_google_card("账号:a@b.example|密码:pw123|recovery")
+    assert card["email"] == "a@b.example"
+    assert card["password"] == "pw123"
+    assert card["extra"] == "recovery"
+
+
+def test_parse_legacy_dash_card():
+    card = parse_google_card("账号:xxx@gmail.com----mmm密码----no----https://example.com/login")
+    assert card["email"] == "xxx@gmail.com"
+    assert card["password"] == "mmm密码"
+
+
+def test_parse_cards_multiline_and_list():
+    cards = parse_google_cards("a@x.example|pw1\nb@x.example|pw2\n")
+    assert [c["email"] for c in cards] == ["a@x.example", "b@x.example"]
+    assert parse_google_cards(["a@x.example|pw1"])[0]["password"] == "pw1"
+    with pytest.raises(ValueError):
+        parse_google_cards("")
+
+
+def test_parse_account_lines_rejects_garbage():
+    with pytest.raises(ValueError):
+        parse_account_lines("not-an-account")
+    with pytest.raises(ValueError):
+        parse_google_card("no-at-sign|pw")
+
+
+def test_default_goods_ids():
+    config = GoogleProfileConfig()
+    assert (config.tkvip_goods_id, config.tkvip_sub_id) == (3283, 4765)
+    assert (DEFAULT_TKVIP_GOODS_ID, DEFAULT_TKVIP_SUB_ID) == (3283, 4765)
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+        self.status_code = 200
+        self.text = ""
+
+    def json(self):
+        return self._payload
+
+
+class _FakeSession:
+    """模拟 tkvip：下单 -> 第一次查待处理 -> 第二次查已交付。"""
+
+    def __init__(self):
+        self.calls = []
+        self.trust_env = True
+        self._order_polls = 0
+
+    def request(self, method, url, headers=None, timeout=None, json=None):
+        self.calls.append((method, url, headers, json))
+        if url.endswith("/api/v2/purchase"):
+            return _FakeResponse({
+                "success": True,
+                "data": {"order_sn": "ORD1", "status": 1},
+            })
+        self._order_polls += 1
+        if self._order_polls == 1:
+            return _FakeResponse({"success": True, "data": {"order_sn": "ORD1", "status": 1, "items": []}})
+        return _FakeResponse({
+            "success": True,
+            "data": {
+                "order_sn": "ORD1", "status": 4,
+                "items": [{"goods_id": 3283, "sub_id": 4765,
+                           "cards": "user1@gmail.com|pw-one\nuser2@gmail.com|pw-two"}],
+            },
+        })
+
+
+def test_tkvip_acquire_polls_until_delivered():
+    session = _FakeSession()
+    client = TkvipClient("https://www.tkhao.vip", "key-123", session=session)
+    assert session.trust_env is False
+    result = client.acquire(quantity=2, poll_interval_seconds=0.5, sleep_fn=lambda _: None, log_fn=lambda _: None)
+    assert result["order_sn"] == "ORD1"
+    assert [c["email"] for c in result["cards"]] == ["user1@gmail.com", "user2@gmail.com"]
+    purchase = session.calls[0]
+    assert purchase[3] == {"goods_id": 3283, "sub_id": 4765, "quantity": 2}
+    assert purchase[2] == {"X-API-Key": "key-123"}
+
+
+def test_tkvip_rejected_is_distinct():
+    class RejectSession:
+        trust_env = True
+
+        def request(self, *args, **kwargs):
+            return _FakeResponse({"success": False, "message": "余额不足"})
+
+    client = TkvipClient("https://www.tkhao.vip", "k", session=RejectSession())
+    with pytest.raises(TkvipRejected):
+        client.purchase(3283, 4765, 1)
+
+
+def test_tkvip_requires_https_and_key():
+    with pytest.raises(Exception):
+        TkvipClient("http://www.tkhao.vip", "k")
+    with pytest.raises(Exception):
+        TkvipClient("https://www.tkhao.vip", "")
+
+
+def test_classify_login_pages():
+    assert classify_google_page(
+        "https://accounts.google.com/v3/signin/identifier", "Sign in Email or phone"
+    ) == "identifier"
+    assert classify_google_page(
+        "https://accounts.google.com/v3/signin/challenge/pwd", "Welcome Enter your password"
+    ) == "password"
+    assert classify_google_page("https://myaccount.google.com/", "Google Account") == "logged_in"
+    # 开通 2FA 推销页（实测 interstitial）是可跳过提示，不是真挑战
+    assert classify_google_page(
+        "https://myaccount.google.com/interstitials/twosvrequired",
+        "Don't get locked out. Your domain will soon enforce 2-Step Verification. "
+        "please enroll into 2-Step Verification now. ENROLL Do this later",
+    ) == "skip_prompt"
+    assert classify_google_page(
+        "https://accounts.google.com/signin/challenge/ipp",
+        "2-Step Verification. Enter a code",
+    ) == "two_factor_required"
+    assert classify_google_page(
+        "https://accounts.google.com/v3/signin/challenge/pwd", "Wrong password. Try again"
+    ) == "wrong_password"
+
+
+def test_cloudflare_detection():
+    assert is_cloudflare_challenge("https://freebeat.ai/?__cf_chl_rt_tk=x", "", "")
+    assert is_cloudflare_challenge("https://freebeat.ai/", "Just a moment...", "")
+    assert not is_cloudflare_challenge("https://freebeat.ai/", "Freebeat", "Sign in")
+
+
+def test_profile_dir_is_stable_and_opaque(tmp_path):
+    config = GoogleProfileConfig(profile_root=str(tmp_path))
+    first = profile_dir_for("User@Gmail.com", config)
+    second = profile_dir_for("user@gmail.com", config)
+    assert first == second
+    assert "user" not in first.name
+    assert profile_key("a@b.example") != profile_key("c@d.example")
+
+
+def test_google_platform_registered_with_actions():
+    from core.registry import load_all, list_platforms
+
+    load_all()
+    assert "google" in [p["name"] for p in list_platforms()]
+    from platforms.google.plugin import GooglePlatform
+
+    action_ids = [a["id"] for a in GooglePlatform().get_platform_actions()]
+    assert action_ids == [
+        "google_login", "keepalive_sync", "authorize_freebeat",
+        "authorize_site", "stop_keepalive", "resume_keepalive",
+    ]
+
+
+def test_import_and_due_keepalive(client, tmp_path, monkeypatch):
+    """导入入库（不登录）+ 保活到期判定，不触网。"""
+    from application.google_accounts import GoogleAccountsService
+    from core.google_profile import GoogleProfileConfig as Cfg
+
+    monkeypatch.setattr(
+        "application.google_accounts.GoogleProfileConfig.from_store",
+        classmethod(lambda cls, overrides=None: Cfg(profile_root=str(tmp_path))),
+    )
+    service = GoogleAccountsService()
+    result = service.import_accounts("someone@example.com|pw123", login_after=False, log_fn=lambda _: None)
+    account = result["accounts"][0]
+    assert account["email"] == "someone@example.com"
+    assert "password" not in account
+    # profile 目录不存在 -> 不到期
+    assert service.due_keepalive_account_ids(Cfg(profile_root=str(tmp_path))) == []
+    # 建 profile 目录且从未保活 -> 到期
+    profile_dir_for("someone@example.com", Cfg(profile_root=str(tmp_path))).mkdir(parents=True)
+    assert service.due_keepalive_account_ids(Cfg(profile_root=str(tmp_path))) == [account["id"]]
+
+
+def test_google_accounts_api_list(client):
+    response = client.get("/api/google-accounts")
+    assert response.status_code == 200
+    assert response.json() == {"accounts": []}
+    response = client.post("/api/google-accounts/import", json={"text": "bad-line", "login_after": False})
+    assert response.status_code == 400
