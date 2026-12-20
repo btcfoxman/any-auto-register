@@ -8,6 +8,7 @@ import traceback
 
 from application.tasks import (
     TASK_STATUS_FAILED,
+    TASK_STATUS_INTERRUPTED,
     TERMINAL_TASK_STATUSES,
     TaskLogger,
     claim_next_runnable_task,
@@ -135,10 +136,38 @@ class TaskRuntime:
                 task = get_task(task_id)
             except Exception:
                 continue
-            if task and str(task.get("status") or "") in TERMINAL_TASK_STATUSES:
+            if not task:
+                continue
+            status = str(task.get("status") or "")
+            if status in TERMINAL_TASK_STATUSES:
                 with self._lock:
                     self._workers.pop(task_id, None)
                 print(f"[TaskRuntime] released slot of terminal task {task_id} (worker thread still alive)")
+                continue
+            # 运行中但长时间无任何日志/状态更新（updated_at 不动）= 线程挂死：
+            # 标记中断并释放槽位，避免同平台队列被无限堵住。正常长任务持续打日志，
+            # updated_at 会不断刷新，不会误杀。
+            updated_at = str(task.get("updated_at") or "")
+            try:
+                from datetime import datetime, timezone
+
+                updated_dt = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+                if updated_dt.tzinfo is None:
+                    updated_dt = updated_dt.replace(tzinfo=timezone.utc)
+                stale_seconds = (datetime.now(timezone.utc) - updated_dt).total_seconds()
+            except Exception:
+                stale_seconds = 0
+            if stale_seconds > 1800:
+                try:
+                    TaskLogger(task_id).finish(
+                        TASK_STATUS_INTERRUPTED,
+                        error=f"任务超过 {int(stale_seconds // 60)} 分钟无进展，看门狗标记中断并释放调度槽位",
+                    )
+                except Exception:
+                    pass
+                with self._lock:
+                    self._workers.pop(task_id, None)
+                print(f"[TaskRuntime] interrupted stale task {task_id} after {int(stale_seconds)}s without progress")
 
 
 task_runtime = TaskRuntime()
