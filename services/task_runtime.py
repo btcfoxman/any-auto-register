@@ -8,9 +8,11 @@ import traceback
 
 from application.tasks import (
     TASK_STATUS_FAILED,
+    TERMINAL_TASK_STATUSES,
     TaskLogger,
     claim_next_runnable_task,
     execute_task,
+    get_task,
     mark_incomplete_tasks_interrupted,
     recover_orphaned_claimed_tasks,
 )
@@ -124,6 +126,19 @@ class TaskRuntime:
             finished = [task_id for task_id, worker in self._workers.items() if not worker.thread.is_alive()]
             for task_id in finished:
                 self._workers.pop(task_id, None)
+            remaining = list(self._workers.keys())
+        # 看门狗：任务在 DB 已终态但工作线程还挂着（浏览器/网络调用无超时等），
+        # 释放调度槽位与平台/账号占用，否则 pending 任务永远排不上队。
+        # 线程本身是 daemon，无法强杀，但不再阻塞调度。
+        for task_id in remaining:
+            try:
+                task = get_task(task_id)
+            except Exception:
+                continue
+            if task and str(task.get("status") or "") in TERMINAL_TASK_STATUSES:
+                with self._lock:
+                    self._workers.pop(task_id, None)
+                print(f"[TaskRuntime] released slot of terminal task {task_id} (worker thread still alive)")
 
 
 task_runtime = TaskRuntime()
