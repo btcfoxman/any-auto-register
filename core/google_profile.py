@@ -1100,6 +1100,7 @@ def authorize_site(
         signin_clicked_at = 0.0
         last_progress = time.time()
         last_state = ""
+        last_host = ""
         while time.time() < deadline:
             page = browser.active_page()
             current_url = page.url or ""
@@ -1130,10 +1131,15 @@ def authorize_site(
                     }
                 continue
 
-            on_google = "accounts.google.com" in current_url
+            host = urlparse(current_url).hostname or ""
+            if host and host != last_host:
+                trace.append(f"host:{host}")
+                log_fn(f"{preset.name} 授权跳转: {host}")
+                last_host = host
+                last_progress = time.time()
+            on_google = host.startswith("accounts.google.")
             if on_google:
                 went_through_google = True
-            host = urlparse(current_url).hostname or ""
             on_site = bool(preset.success_host) and (
                 host == preset.success_host or host.endswith("." + preset.success_host)
             )
@@ -1162,6 +1168,7 @@ def authorize_site(
                 )
                 if clicked:
                     trace.append(f"google_click:{clicked}")
+                    log_fn(f"Google 页已点: {clicked}")
                     last_progress = time.time()
                     continue
                 # 非选择器页又没有可点按钮时，兜底点一次账号（某些变体页）
@@ -1213,6 +1220,7 @@ def authorize_site(
                         signin_clicked_at = time.time()
                         last_progress = time.time()
                         trace.append(f"signin:{clicked}")
+                        log_fn(f"{preset.name} 已点登录入口: {clicked}")
                         continue
                 if not clicked_google:
                     clicked = _click_button_text(page, preset.google_texts) or (
@@ -1222,6 +1230,7 @@ def authorize_site(
                         clicked_google = True
                         last_progress = time.time()
                         trace.append(f"google_button:{clicked}")
+                        log_fn(f"{preset.name} 已点 Google 登录: {clicked}")
                         page.wait_for_timeout(2000)
                         continue
                     # 点了 Sign in 却没出现 Google 按钮（误点/弹窗未开）：重置重试
@@ -1233,10 +1242,28 @@ def authorize_site(
                 page.wait_for_timeout(1500)
                 continue
 
+            # 未知域名（站点 auth 中转域等）：也尝试继续/同意/选账号，并受无进展超时约束
+            clicked = (
+                _click_text(page, ("Continue", "继续", "Allow", "允许"))
+                or _click_text(page, _AGREE_TEXTS)
+            )
+            if clicked:
+                trace.append(f"unknown_host_click:{clicked}")
+                log_fn(f"中转页 {host} 已点: {clicked}")
+                last_progress = time.time()
+                continue
+            if is_account_chooser(current_url, text) and _select_google_account(browser, email, log_fn):
+                trace.append("google_account_selected")
+                last_progress = time.time()
+                continue
+            if time.time() - last_progress > 75:
+                break
             page.wait_for_timeout(1200)
 
+        shot = browser.screenshot("authorize-timeout")
+        log_fn(f"{preset.name} 授权超时，最终页面: {last_host}，trace: {' > '.join(trace)}，截图: {shot}")
         return {
             "ok": False, "state": "timeout", "site": preset.name, "email": email,
-            "message": f"{preset.name} 授权流程超时（见截图与 trace）",
-            "screenshot": browser.screenshot("authorize-timeout"), "trace": trace,
+            "message": f"{preset.name} 授权流程超时（最终域名 {last_host or '未知'}，trace: {' > '.join(trace)}）",
+            "screenshot": shot, "trace": trace,
         }
