@@ -1876,3 +1876,35 @@ def test_freebeat_stop_and_resume_keepalive_persist_account_marker(monkeypatch):
     assert graph["overview"]["freebeat_keepalive_disabled"] is False
     assert graph["overview"]["freebeat_keepalive_state"] == "enabled"
     assert graph["overview"]["freebeat2api_enable_auto_maintenance"] is True
+
+
+def test_freebeat_check_valid_transient_timeout_raises_not_invalid(monkeypatch):
+    from platforms.freebeat.plugin import FreebeatPlatform
+
+    platform = FreebeatPlatform.__new__(FreebeatPlatform)
+    platform._last_check_overview = {}
+
+    def boom(account):
+        raise RuntimeError("Failed to perform, curl: (28) Connection timed out after 4001 milliseconds")
+
+    monkeypatch.setattr(platform, "_load_state", boom)
+    try:
+        platform.check_valid(object())
+        raise AssertionError("transient timeout must raise, not return False")
+    except RuntimeError:
+        pass
+    assert "valid" not in platform._last_check_overview
+
+
+def test_freebeat_check_valid_auth_failure_still_invalid(monkeypatch):
+    from platforms.freebeat.plugin import FreebeatPlatform
+
+    platform = FreebeatPlatform.__new__(FreebeatPlatform)
+    platform._last_check_overview = {}
+
+    def boom(account):
+        raise RuntimeError("Freebeat findCredits failed: HTTP 401 unauthorized")
+
+    monkeypatch.setattr(platform, "_load_state", boom)
+    assert platform.check_valid(object()) is False
+    assert platform._last_check_overview["valid"] is False

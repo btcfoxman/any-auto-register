@@ -25,6 +25,16 @@ from platforms.freebeat.core import (
     summarize_freebeat_account_state,
 )
 
+_TRANSIENT_CHECK_MARKERS = (
+    "timed out", "timeout", "curl: (", "connection", "proxy",
+    "http 429", "http 500", "http 502", "http 503", "http 504",
+)
+
+
+def _is_transient_check_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return any(marker in text for marker in _TRANSIENT_CHECK_MARKERS)
+
 
 def _truthy(value: Any, default: bool = False) -> bool:
     if value is None or value == "":
@@ -320,8 +330,14 @@ class FreebeatPlatform(BasePlatform):
     def check_valid(self, account: Account) -> bool:
         try:
             state = self._load_state(account)
-        except Exception:
-            self._last_check_overview = {"valid": False}
+        except Exception as exc:
+            if _is_transient_check_error(exc):
+                # Network/proxy/upstream failure says nothing about the
+                # token: surface as a check error so callers keep the
+                # previous validity instead of marking the account invalid.
+                self._last_check_overview = {"check_error": str(exc)}
+                raise
+            self._last_check_overview = {"valid": False, "check_error": str(exc)}
             return False
         summary = dict(state.get("summary") or {})
         self._last_check_overview = dict(summary.get("account_overview") or summary)
