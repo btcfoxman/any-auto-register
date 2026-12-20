@@ -341,6 +341,9 @@ class GoogleAccountsService:
             "cookie_header": str(auth_result.get("cookie_header") or ""),
             "freebeat_cookies": auth_result.get("cookies") or [],
             "authorized_at": utcnow_iso(),
+            # 授权成功即视为有效，覆盖此前检测的失效状态与时间
+            "valid": True,
+            "checked_at": utcnow_iso(),
         }
         if token:
             overview.update({"access_token": token, "accessToken": token})
