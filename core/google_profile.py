@@ -93,6 +93,7 @@ class GoogleProfileConfig:
     profile_root: str = ""
     headless: bool = True
     proxy: str = ""
+    use_proxy_pool: bool = True
     browser_executable_path: str = ""
     browser_channel: str = ""
     login_timeout_seconds: int = 180
@@ -128,6 +129,7 @@ class GoogleProfileConfig:
             profile_root=pick("google_profile_root", ""),
             headless=_as_bool(pick("google_browser_headless", "true"), True),
             proxy=pick("google_proxy_url", "") or pick("proxy_url", ""),
+            use_proxy_pool=_as_bool(pick("google_use_proxy_pool", "true"), True),
             browser_executable_path=pick("google_browser_executable_path", ""),
             browser_channel=pick("google_browser_channel", ""),
             login_timeout_seconds=_as_int(pick("google_login_timeout_seconds", "180"), 180, lo=30, hi=900),
@@ -173,29 +175,33 @@ def _strip_prefix(text: str, prefixes: tuple[str, ...]) -> str:
 def parse_google_card(text: str) -> dict[str, str]:
     """解析一张交付卡密 -> {email, password, extra}。
 
-    支持：
-    - ``zhanghaoxxx@gmail.com|mimayyy``（商品 3283 的格式）
-    - ``账号:xxx----mmm密码----no----https://...``（vid2api 旧商品格式）
-    - ``xxx@gmail.com|mimayyy|其它字段``（多余字段进 extra，不丢弃）
+    商品 3283 / 规格 4765 的交付格式只有 ``账号|密码`` 两段（与 vid2api
+    旧商品的 ``账号----密码----链接`` 不同，没有多余字段）：只按第一个
+    ``|`` 切分，密码原样保留（密码本身含 ``|`` 也不截断）。
+    手动导入仍兼容旧 ``----`` 格式。
     """
     raw = str(text or "").strip()
     if not raw:
         raise ValueError("卡密为空")
-    if "----" in raw:
+    if "|" in raw:
+        account, _, password = raw.partition("|")
+        email = _strip_prefix(account.strip(), _ACCOUNT_PREFIXES)
+        password = _strip_prefix(password.strip(), _PASSWORD_PREFIXES)
+        extra = ""
+    elif "----" in raw:
         parts = [part.strip() for part in raw.split("----") if part.strip()]
-    elif "|" in raw:
-        parts = [part.strip() for part in raw.split("|")]
+        if len(parts) < 2:
+            raise ValueError("卡密字段不足，无法解析账号/密码")
+        email = _strip_prefix(parts[0], _ACCOUNT_PREFIXES)
+        password = _strip_prefix(parts[1], _PASSWORD_PREFIXES)
+        extra = "|".join(parts[2:])
     else:
-        raise ValueError("卡密格式无法识别（应为 邮箱|密码）")
-    if len(parts) < 2:
-        raise ValueError("卡密字段不足，无法解析邮箱/密码")
-    email = _strip_prefix(parts[0], _ACCOUNT_PREFIXES)
-    password = _strip_prefix(parts[1], _PASSWORD_PREFIXES)
-    if not email or "@" not in email or " " in email:
-        raise ValueError("卡密第一项不是邮箱账号")
+        raise ValueError("卡密格式无法识别（应为 账号|密码）")
+    if not email or " " in email:
+        raise ValueError("卡密第一项不是账号")
     if not password:
         raise ValueError("卡密第二项不是密码")
-    return {"email": email, "password": password, "extra": "|".join(parts[2:])}
+    return {"email": email, "password": password, "extra": extra}
 
 
 def parse_google_cards(cards: Any) -> list[dict[str, str]]:

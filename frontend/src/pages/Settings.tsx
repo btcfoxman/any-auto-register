@@ -349,7 +349,7 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
     id: 'google', label: 'Google 授权邮箱', icon: Mail,
     sections: [{
       section: 'tkvip 取号',
-      desc: '从 tkhao.vip 按商品/规格下单获取已授权 Gmail 账号（卡密 邮箱|密码），入库后自动在专属 profile 登录 Google。',
+      desc: '从 tkhao.vip 按商品/规格下单获取已授权 Gmail 账号（卡密 账号|密码（仅两段）），入库后自动在专属 profile 登录 Google。',
       items: [
         { key: 'google_tkvip_base_url', label: '接口地址', placeholder: 'https://www.tkhao.vip' },
         { key: 'google_tkvip_api_key', label: 'API Key', secret: true },
@@ -362,7 +362,8 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
       items: [
         { key: 'google_profile_root', label: 'Profile 根目录', placeholder: 'data/google_profiles' },
         { key: 'google_browser_headless', label: '无头浏览器', placeholder: 'true' },
-        { key: 'google_proxy_url', label: '浏览器代理', placeholder: 'http://127.0.0.1:7890' },
+        { key: 'google_use_proxy_pool', label: '默认走代理池(粘性绑定账号)', placeholder: 'true' },
+        { key: 'google_proxy_url', label: '浏览器代理(留空走代理池)', placeholder: 'http://127.0.0.1:7890' },
         { key: 'google_keepalive_enabled', label: '启用自动保活', placeholder: 'true' },
         { key: 'google_keepalive_interval_seconds', label: '保活间隔秒数', placeholder: '21600' },
         { key: 'google_keepalive_relogin', label: '失效自动重登', placeholder: 'true' },

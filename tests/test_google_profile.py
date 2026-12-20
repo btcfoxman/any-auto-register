@@ -25,10 +25,11 @@ def test_parse_pipe_card():
 
 
 def test_parse_pipe_card_with_prefixes_and_extra():
+    # 仅 账号|密码 两段：第二个 | 之后都算密码的一部分，不再拆 extra
     card = parse_google_card("账号:a@b.example|密码:pw123|recovery")
     assert card["email"] == "a@b.example"
-    assert card["password"] == "pw123"
-    assert card["extra"] == "recovery"
+    assert card["password"] == "pw123|recovery"
+    assert card["extra"] == ""
 
 
 def test_parse_legacy_dash_card():
@@ -49,7 +50,9 @@ def test_parse_account_lines_rejects_garbage():
     with pytest.raises(ValueError):
         parse_account_lines("not-an-account")
     with pytest.raises(ValueError):
-        parse_google_card("no-at-sign|pw")
+        parse_google_card("has space|pw")
+    with pytest.raises(ValueError):
+        parse_google_card("a@gmail.com|")
 
 
 def test_default_goods_ids():
@@ -206,3 +209,36 @@ def test_google_accounts_api_list(client):
     assert response.json() == {"accounts": []}
     response = client.post("/api/google-accounts/import", json={"text": "bad-line", "login_after": False})
     assert response.status_code == 400
+
+
+def test_parse_card_only_account_pipe_password():
+    # 3283/4765 仅 账号|密码 两段；密码含 | 不截断
+    card = parse_google_card("zhanghao@gmail.com|mi|ma|yyy")
+    assert card == {"email": "zhanghao@gmail.com", "password": "mi|ma|yyy", "extra": ""}
+    assert parse_google_card("zhanghao|mimayyy")["email"] == "zhanghao"
+
+
+def test_proxy_pool_default_on_and_sticky(monkeypatch):
+    from application.google_accounts import GoogleAccountsService
+    from core.db import AccountModel
+
+    assert GoogleProfileConfig.from_store({}).use_proxy_pool is True
+    svc = GoogleAccountsService.__new__(GoogleAccountsService)
+    saved = {}
+    svc.accounts = type("A", (), {
+        "get_account": staticmethod(lambda _id: {"overview": {}}),
+        "update_account": staticmethod(lambda _id, cmd: saved.update(cmd.overview or {})),
+    })()
+    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": "http://127.0.0.1:18080")
+    model = AccountModel(id=7, platform="google", email="a@gmail.com", password="x")
+    cfg = svc._config_for_account(model, {}, log_fn=lambda *_: None)
+    assert cfg.proxy == "http://127.0.0.1:18080"
+    assert saved["google_proxy_url"] == "http://127.0.0.1:18080"
+    # 已绑定则粘性复用，不再取新代理
+    svc.accounts.get_account = staticmethod(lambda _id: {"overview": {"google_proxy_url": "http://127.0.0.1:18081"}})
+    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": "http://127.0.0.1:19999")
+    assert svc._config_for_account(model, {}, log_fn=lambda *_: None).proxy == "http://127.0.0.1:18081"
+    # 显式代理优先；关掉代理池则直连
+    assert svc._config_for_account(model, {"google_proxy_url": "http://127.0.0.1:18082"}).proxy == "http://127.0.0.1:18082"
+    svc.accounts.get_account = staticmethod(lambda _id: {"overview": {}})
+    assert svc._config_for_account(model, {"google_use_proxy_pool": "false"}).proxy == ""

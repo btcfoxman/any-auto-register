@@ -96,7 +96,57 @@ class GoogleAccountsService:
         data.pop("password", None)
         data.pop("primary_token", None)
         data.pop("credentials", None)
+        overview = dict(data.get("overview") or {})
+        if overview.pop("google_proxy_url", ""):
+            overview["google_proxy_set"] = True
+            data["overview"] = overview
         return data
+
+    def _config_for_account(
+        self, model: AccountModel, overrides: dict[str, Any] | None = None,
+        *, log_fn: Callable[[str], None] = print,
+    ) -> GoogleProfileConfig:
+        """浏览器代理解析（默认走代理）：显式配置 > 账号已绑定的粘性代理 >
+        项目代理池新分配并绑定到账号（登录/保活/授权同 IP，避免 Google
+        因 IP 漂移触发验证）；代理池为空才直连。tkvip 取号接口本身直连，
+        与 vid2api 口径一致，不走代理。"""
+        config = self._config(overrides)
+        if config.proxy or not config.use_proxy_pool:
+            return config
+        overview: dict[str, Any] = {}
+        if model.id:
+            try:
+                overview = dict(self.accounts.get_account(int(model.id)).get("overview") or {})
+            except Exception:
+                overview = {}
+        sticky = str(overview.get("google_proxy_url") or "").strip()
+        if sticky:
+            config.proxy = sticky
+            return config
+        try:
+            from core.proxy_pool import proxy_pool
+
+            pooled = str(proxy_pool.get_next() or "").strip()
+        except Exception as exc:
+            log_fn(f"Google 代理池取代理失败，本次直连: {exc}")
+            pooled = ""
+        if pooled:
+            config.proxy = pooled
+            if model.id:
+                self._save_overview(int(model.id), {"google_proxy_url": pooled})
+            log_fn(f"Google 账号 {model.email} 已绑定代理池代理（粘性复用）")
+        return config
+
+    @staticmethod
+    def _report_proxy(config: GoogleProfileConfig, ok: bool) -> None:
+        if not config.proxy:
+            return
+        try:
+            from core.proxy_pool import proxy_pool
+
+            (proxy_pool.report_success if ok else proxy_pool.report_fail)(config.proxy)
+        except Exception:
+            pass
 
     def list_google_accounts(self) -> list[dict[str, Any]]:
         config = self._config()
@@ -181,8 +231,9 @@ class GoogleAccountsService:
         log_fn: Callable[[str], None] = print,
     ) -> dict[str, Any]:
         model = self._get_model(account_id)
-        config = self._config(overrides)
+        config = self._config_for_account(model, overrides, log_fn=log_fn)
         result = login_google(model.email, model.password or "", config, log_fn=log_fn)
+        self._report_proxy(config, result.ok)
         data = result.to_dict()
         self._save_overview(account_id, {
             "google_state": result.state,
@@ -202,8 +253,9 @@ class GoogleAccountsService:
         log_fn: Callable[[str], None] = print,
     ) -> dict[str, Any]:
         model = self._get_model(account_id)
-        config = self._config(overrides)
+        config = self._config_for_account(model, overrides, log_fn=log_fn)
         result = keepalive_google(model.email, model.password or "", config, log_fn=log_fn)
+        self._report_proxy(config, bool(result["ok"]))
         self._save_overview(account_id, {
             "google_state": result["state"],
             "google_profile_dir": result["profile_dir"],
@@ -251,11 +303,12 @@ class GoogleAccountsService:
         log_fn: Callable[[str], None] = print,
     ) -> dict[str, Any]:
         model = self._get_model(account_id)
-        config = self._config(overrides)
+        config = self._config_for_account(model, overrides, log_fn=log_fn)
         result = authorize_site(
             model.email, model.password or "", config,
             site=site, url=url, log_fn=log_fn,
         )
+        self._report_proxy(config, bool(result.get("ok")))
         self._save_overview(account_id, {
             f"google_site_{result['site']}_state": result["state"],
             f"google_site_{result['site']}_checked_at": utcnow_iso(),
