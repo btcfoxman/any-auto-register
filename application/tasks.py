@@ -389,6 +389,50 @@ def recover_orphaned_claimed_tasks(active_task_ids: set[str]) -> int:
     return len(recovered)
 
 
+def delete_task(task_id: str, *, force: bool = False) -> Optional[dict[str, Any]]:
+    """删除单个任务及其事件。运行中任务默认拒绝，force=True 时强删（卡死任务清理）；
+    强删后工作线程的后续状态写入会因任务不存在而安全跳过。"""
+    with Session(engine) as session:
+        task = session.get(TaskModel, task_id)
+        if not task:
+            return None
+        if task.status in ACTIVE_TASK_STATUSES and not force:
+            raise ValueError("任务进行中，请先取消或使用强制删除")
+        events = session.exec(
+            select(TaskEventModel).where(TaskEventModel.task_id == task_id)
+        ).all()
+        for event in events:
+            session.delete(event)
+        session.delete(task)
+        session.commit()
+    return {"id": task_id, "deleted": True, "events_deleted": len(events)}
+
+
+def clear_tasks(scope: str = "finished") -> dict[str, Any]:
+    """清空任务：finished=仅终态任务；all=全部（含进行中/卡死，强删）。"""
+    scope = str(scope or "finished").strip().lower()
+    if scope not in {"finished", "all"}:
+        raise ValueError("scope 只能是 finished 或 all")
+    with Session(engine) as session:
+        q = select(TaskModel)
+        if scope == "finished":
+            q = q.where(TaskModel.status.in_(list(TERMINAL_TASK_STATUSES)))
+        tasks = session.exec(q).all()
+        ids = [task.id for task in tasks]
+        events_deleted = 0
+        for task_id in ids:
+            events = session.exec(
+                select(TaskEventModel).where(TaskEventModel.task_id == task_id)
+            ).all()
+            events_deleted += len(events)
+            for event in events:
+                session.delete(event)
+        for task in tasks:
+            session.delete(task)
+        session.commit()
+    return {"scope": scope, "deleted": len(ids), "events_deleted": events_deleted}
+
+
 def request_cancel(task_id: str) -> Optional[dict[str, Any]]:
     task = _mutate_task(
         task_id,

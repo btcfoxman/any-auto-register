@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { TaskLogPanel } from '@/components/tasks/TaskLogPanel'
 import { getTaskStatusText, TASK_STATUS_VARIANTS } from '@/lib/tasks'
-import { RefreshCw, Activity, CheckCircle2, AlertTriangle, Clock3, ChevronDown, FileText, X } from 'lucide-react'
+import { RefreshCw, Activity, CheckCircle2, AlertTriangle, Clock3, ChevronDown, FileText, X, Trash2 } from 'lucide-react'
 
 type PlatformOption = {
   name: string
@@ -109,6 +109,35 @@ export default function TaskHistory() {
     }
   }
 
+  const handleDeleteTask = async (task: TaskItem) => {
+    const active = ['running', 'claimed', 'pending', 'cancel_requested'].includes(task.status)
+    const message = active
+      ? '该任务还在进行中/排队中（可能已卡死），强制删除？删除后不可恢复。'
+      : '删除该任务记录？删除后不可恢复。'
+    if (!window.confirm(message)) return
+    try {
+      await apiFetch(`/tasks/${task.id}?force=${active}`, { method: 'DELETE' })
+      setTasks(prev => prev.filter(item => item.id !== task.id))
+      setSelectedTask(current => current?.id === task.id ? null : current)
+    } catch (error) {
+      window.alert(`删除失败: ${error instanceof Error ? error.message : error}`)
+    }
+  }
+
+  const handleClearTasks = async (scope: 'finished' | 'all') => {
+    const message = scope === 'all'
+      ? '清空全部任务（含进行中/卡死任务）？删除后不可恢复。'
+      : '清空已完成/失败/已取消/已中断的任务记录？'
+    if (!window.confirm(message)) return
+    try {
+      await apiFetch('/tasks/clear', { method: 'POST', body: JSON.stringify({ scope }) })
+      setSelectedTask(null)
+      await load()
+    } catch (error) {
+      window.alert(`清空失败: ${error instanceof Error ? error.message : error}`)
+    }
+  }
+
   const handleTaskDone = (taskId: string, nextStatus: string) => {
     setTasks(prev => prev.map(item => item.id === taskId ? { ...item, status: nextStatus } : item))
     setSelectedTask((current) =>
@@ -121,10 +150,20 @@ export default function TaskHistory() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold text-[var(--text-primary)]">任务记录</h1>
-        <Button variant="outline" size="sm" onClick={load} disabled={loading}>
-          <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
-          刷新
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => handleClearTasks('finished')}>
+            <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+            清空已完成
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => handleClearTasks('all')}>
+            <Trash2 className="h-3.5 w-3.5 mr-1.5 text-red-500" />
+            清空全部
+          </Button>
+          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+            <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+            刷新
+          </Button>
+        </div>
       </div>
 
       {/* Metrics */}
@@ -200,12 +239,13 @@ export default function TaskHistory() {
                 <th className="px-4 py-2.5 text-left text-xs font-medium text-[var(--text-muted)]">进度</th>
                 <th className="px-4 py-2.5 text-left text-xs font-medium text-[var(--text-muted)]">成功/失败</th>
                 <th className="px-4 py-2.5 text-left text-xs font-medium text-[var(--text-muted)]">错误</th>
+                <th className="px-4 py-2.5 text-right text-xs font-medium text-[var(--text-muted)]">操作</th>
               </tr>
             </thead>
             <tbody>
               {tasks.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center text-sm text-[var(--text-muted)]">
+                  <td colSpan={8} className="px-4 py-12 text-center text-sm text-[var(--text-muted)]">
                     暂无任务记录
                   </td>
                 </tr>
@@ -297,6 +337,16 @@ export default function TaskHistory() {
                       ) : (
                         <span className="text-xs text-[var(--text-muted)]">-</span>
                       )}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        title="删除任务"
+                        onClick={(event) => { event.stopPropagation(); handleDeleteTask(task) }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-red-500/10 hover:text-red-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </td>
                   </tr>
                 )

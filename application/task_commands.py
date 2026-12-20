@@ -9,7 +9,9 @@ from application.tasks import (
     TASK_STATUS_FAILED,
     TASK_STATUS_INTERRUPTED,
     TERMINAL_TASK_STATUSES,
+    clear_tasks,
     create_register_task,
+    delete_task,
     get_task,
     list_task_events,
     request_cancel,
@@ -22,6 +24,17 @@ class TaskCommandsService:
         task = create_register_task(payload)
         task_runtime.wake_up()
         return task
+
+    def delete_task(self, task_id: str, *, force: bool = False) -> dict | None:
+        result = delete_task(task_id, force=force)
+        if result:
+            task_runtime.wake_up()
+        return result
+
+    def clear_tasks(self, scope: str = "finished") -> dict:
+        result = clear_tasks(scope)
+        task_runtime.wake_up()
+        return result
 
     def cancel_task(self, task_id: str) -> dict | None:
         task = request_cancel(task_id)

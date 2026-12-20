@@ -33,6 +33,29 @@ def create_register_task(body: RegisterTaskRequest):
     return command_service.create_register_task(body.model_dump())
 
 
+class ClearTasksRequest(BaseModel):
+    scope: str = "finished"
+
+
+@router.post("/clear")
+def clear_tasks(body: ClearTasksRequest):
+    try:
+        return command_service.clear_tasks(body.scope)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.delete("/{task_id}")
+def delete_task(task_id: str, force: bool = False):
+    try:
+        task = command_service.delete_task(task_id, force=force)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    return task
+
+
 @router.post("/{task_id}/cancel")
 def cancel_task(task_id: str):
     task = command_service.cancel_task(task_id)
