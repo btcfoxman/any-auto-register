@@ -111,8 +111,6 @@ class GoogleAccountsService:
         因 IP 漂移触发验证）；代理池为空才直连。tkvip 取号接口本身直连，
         与 vid2api 口径一致，不走代理。"""
         config = self._config(overrides)
-        if config.proxy or not config.use_proxy_pool:
-            return config
         overview: dict[str, Any] = {}
         if model.id:
             try:
@@ -120,6 +118,14 @@ class GoogleAccountsService:
             except Exception:
                 overview = {}
         sticky = str(overview.get("google_proxy_url") or "").strip()
+        if config.proxy:
+            # 首次使用的显式代理（如注册任务代理池分配的）也绑定为粘性代理，
+            # 保证后续保活/授权与首次登录同 IP。
+            if not sticky and model.id:
+                self._save_overview(int(model.id), {"google_proxy_url": config.proxy})
+            return config
+        if not config.use_proxy_pool:
+            return config
         if sticky:
             config.proxy = sticky
             return config

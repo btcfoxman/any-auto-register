@@ -27,6 +27,9 @@ class GooglePlatform(BasePlatform):
     version = "1.0.0"
     supported_executors = ["protocol", "headless", "headed"]
     supported_identity_modes = ["mailbox", "oauth_browser"]
+    # 注册身份就是 tkvip 交付的账号本身，不需要系统邮箱 provider 收验证码；
+    # 任务层据此跳过 mailbox 初始化（否则没配邮箱 provider 时任务直接失败）。
+    needs_mailbox = False
 
     def __init__(self, config: RegisterConfig = None, mailbox=None):
         super().__init__(config)

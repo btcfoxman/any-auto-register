@@ -1009,7 +1009,7 @@ def _build_platform_instance(platform_name: str, payload: dict[str, Any], logger
     )
     identity_provider = normalize_identity_provider(extra.get("identity_provider", "mailbox"))
     mailbox = shared_mailbox
-    if mailbox is None and identity_provider == "mailbox":
+    if mailbox is None and identity_provider == "mailbox" and getattr(get(platform_name), "needs_mailbox", True):
         extra["mail_provider"] = _resolve_mailbox_provider_for_task(platform_name, extra)
         mailbox = create_mailbox(
             provider=extra.get("mail_provider", ""),
@@ -1290,7 +1290,7 @@ def _execute_register_task(payload: dict[str, Any], logger: TaskLogger) -> None:
     password = payload.get("password") or None
     extra = dict(payload.get("extra") or {})
     identity_provider = normalize_identity_provider(extra.get("identity_provider", "mailbox"))
-    if identity_provider == "mailbox":
+    if identity_provider == "mailbox" and getattr(get(platform_name), "needs_mailbox", True):
         extra["mail_provider"] = _resolve_mailbox_provider_for_task(platform_name, extra)
         payload = {**payload, "extra": extra}
     proxy = _normalize_proxy_url(payload.get("proxy")) or None
@@ -1354,7 +1354,7 @@ def _execute_register_task(payload: dict[str, Any], logger: TaskLogger) -> None:
     try:
         from core.base_mailbox import create_mailbox
 
-        if identity_provider == "mailbox":
+        if identity_provider == "mailbox" and getattr(get(platform_name), "needs_mailbox", True):
             shared_mailbox = create_mailbox(
                 provider=extra.get("mail_provider", ""),
                 extra=extra,

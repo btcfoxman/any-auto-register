@@ -242,3 +242,21 @@ def test_proxy_pool_default_on_and_sticky(monkeypatch):
     assert svc._config_for_account(model, {"google_proxy_url": "http://127.0.0.1:18082"}).proxy == "http://127.0.0.1:18082"
     svc.accounts.get_account = staticmethod(lambda _id: {"overview": {}})
     assert svc._config_for_account(model, {"google_use_proxy_pool": "false"}).proxy == ""
+
+
+def test_register_task_builds_google_without_mailbox_provider():
+    # 注册页选 mailbox 身份时，Google 平台不应要求系统邮箱 provider
+    from application.tasks import _build_platform_instance
+
+    class _Logger:
+        task_id = "t"
+        def log(self, *a, **k):
+            pass
+
+    platform = _build_platform_instance(
+        "google",
+        {"executor_type": "headless", "extra": {"identity_provider": "mailbox"}},
+        _Logger(),
+    )
+    assert platform.name == "google"
+    assert platform.mailbox is None
