@@ -997,6 +997,21 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
     return False
 
 
+def is_account_chooser(url: str, text: str) -> bool:
+    """是否真在 Google 账号选择器页（而非同意/继续页顶部的账号 chip）。
+
+    同意页顶部也显示账号邮箱且可点击（点它会回到选择器）；若无条件优先
+    点邮箱，会在选择器与同意页之间死循环，永远点不到 Continue。
+    """
+    lowered_url = str(url or "").lower()
+    if "accountchooser" in lowered_url or "selectaccount" in lowered_url:
+        return True
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in (
+        "choose an account", "choose account", "选择账号", "选择帐号", "选择账户",
+    ))
+
+
 def _select_google_account(browser: GoogleProfileBrowser, email: str, log_fn) -> bool:
     """Google 账号选择器里点目标邮箱；没有选择器返回 False。"""
     page = browser.active_page()
@@ -1124,8 +1139,11 @@ def authorize_site(
             )
 
             if on_google:
-                if _select_google_account(browser, email, log_fn):
+                # 只在真选择器页点账号；同意/继续页优先点 Continue/Allow，
+                # 否则点顶部账号 chip 会在选择器与同意页之间死循环。
+                if is_account_chooser(current_url, text) and _select_google_account(browser, email, log_fn):
                     trace.append("google_account_selected")
+                    last_progress = time.time()
                     continue
                 state = classify_google_page(current_url, text, email)
                 if state != last_state:
@@ -1144,6 +1162,12 @@ def authorize_site(
                 )
                 if clicked:
                     trace.append(f"google_click:{clicked}")
+                    last_progress = time.time()
+                    continue
+                # 非选择器页又没有可点按钮时，兜底点一次账号（某些变体页）
+                if "google_account_selected" not in trace and _select_google_account(browser, email, log_fn):
+                    trace.append("google_account_selected")
+                    last_progress = time.time()
                     continue
                 page.wait_for_timeout(1200)
                 continue

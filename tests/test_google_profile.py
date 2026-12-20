@@ -260,3 +260,17 @@ def test_register_task_builds_google_without_mailbox_provider():
     )
     assert platform.name == "google"
     assert platform.mailbox is None
+
+
+def test_account_chooser_detection():
+    from core.google_profile import is_account_chooser
+
+    assert is_account_chooser(
+        "https://accounts.google.com/AccountChooser?continue=x", "Choose an account"
+    )
+    assert is_account_chooser("https://accounts.google.com/signin/oauth", "选择账号")
+    # 同意页：顶部有账号 chip，但不是选择器，不能点邮箱
+    assert not is_account_chooser(
+        "https://accounts.google.com/signin/oauth/consent",
+        "a@gmail.com freebeat.ai wants access to your Google Account Continue Cancel",
+    )
