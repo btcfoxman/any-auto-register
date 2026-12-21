@@ -28,6 +28,7 @@ from platforms.freebeat.core import (
 _TRANSIENT_CHECK_MARKERS = (
     "timed out", "timeout", "curl: (", "connection", "proxy",
     "http 429", "http 500", "http 502", "http 503", "http 504",
+    "non-json body", "expecting value",
 )
 
 
@@ -682,7 +683,13 @@ class FreebeatPlatform(BasePlatform):
             return {"ok": True, "data": data}
 
         if action_id == "sync_freebeat2api":
-            state = self._load_state(account)
+            try:
+                state = self._load_state(account)
+            except Exception as exc:
+                # 积分/状态刷新失败（代理超时、CF 返回 HTML 等）不应阻断同步：
+                # token/cookie 已在账号 extra 里，直接用现有凭据同步。
+                self.log(f"Freebeat 状态刷新失败，改用已保存凭据直接同步: {exc}")
+                state = {}
             data = dict(state.get("summary") or {})
             _attach_auth_state(data, state)
             sync_result = sync_account_to_freebeat2api(

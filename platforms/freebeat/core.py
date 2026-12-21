@@ -289,7 +289,18 @@ def _json_from_response(response: Any) -> dict[str, Any]:
     try:
         payload = response.json()
     except Exception:
-        payload = json.loads(text)
+        try:
+            payload = json.loads(text)
+        except Exception as exc:
+            content_type = ""
+            try:
+                content_type = str((response.headers or {}).get("content-type") or "")
+            except Exception:
+                pass
+            snippet = text[:200].replace("\n", " ")
+            raise RuntimeError(
+                f"Freebeat API returned non-JSON body (content-type={content_type or 'unknown'}): {snippet}"
+            ) from exc
     if isinstance(payload, dict):
         return payload
     return {"code": 0, "msg": "", "data": payload}
