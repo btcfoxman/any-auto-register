@@ -132,7 +132,7 @@ def _account_proxy_value(account: Account) -> str:
     overview = extra.get("account_overview") if isinstance(extra.get("account_overview"), dict) else {}
     legacy_extra = overview.get("legacy_extra") if isinstance(overview.get("legacy_extra"), dict) else {}
     for source in (extra, legacy_extra, overview):
-        for key in ("freebeat_proxy_url", "proxy_url", "proxyUrl", "resolved_proxy", "proxy"):
+        for key in ("freebeat_proxy_url", "proxy_url", "proxyUrl", "resolved_proxy", "proxy", "google_proxy_url"):
             value = str(source.get(key) or "").strip()
             if value:
                 return value

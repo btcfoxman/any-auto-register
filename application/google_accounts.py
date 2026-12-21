@@ -321,7 +321,7 @@ class GoogleAccountsService:
             "google_last_message": result.get("message", ""),
         })
         if result.get("ok") and result["site"] == "freebeat":
-            result["freebeat_account"] = self._upsert_freebeat_account(model.email, result, log_fn=log_fn)
+            result["freebeat_account"] = self._upsert_freebeat_account(model.email, result, proxy_url=config.proxy, log_fn=log_fn)
         # cookie/token 已入库，不回传明文到 API 响应
         result.pop("cookies", None)
         result.pop("cookie_header", None)
@@ -331,7 +331,7 @@ class GoogleAccountsService:
         return result
 
     def _upsert_freebeat_account(
-        self, email: str, auth_result: dict[str, Any], *, log_fn: Callable[[str], None]
+        self, email: str, auth_result: dict[str, Any], *, proxy_url: str = "", log_fn: Callable[[str], None]
     ) -> dict[str, Any]:
         token = str(auth_result.get("token") or "")
         overview: dict[str, Any] = {
@@ -341,6 +341,8 @@ class GoogleAccountsService:
             "cookie_header": str(auth_result.get("cookie_header") or ""),
             "freebeat_cookies": auth_result.get("cookies") or [],
             "authorized_at": utcnow_iso(),
+            # Google 账号的粘性代理随账号带到 freebeat，同步 Freebeat2API 时一并下发
+            **({"proxy_url": proxy_url, "google_proxy_url": proxy_url} if proxy_url else {}),
             # 授权成功即视为有效，覆盖此前检测的失效状态与时间
             "valid": True,
             "checked_at": utcnow_iso(),
