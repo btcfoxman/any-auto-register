@@ -137,6 +137,10 @@ class TaskRuntime:
             except Exception:
                 continue
             if not task:
+                # 任务已被删除/清空但线程还挂着：释放槽位，否则队列永久堵死
+                with self._lock:
+                    self._workers.pop(task_id, None)
+                print(f"[TaskRuntime] released slot of deleted task {task_id}")
                 continue
             status = str(task.get("status") or "")
             if status in TERMINAL_TASK_STATUSES:

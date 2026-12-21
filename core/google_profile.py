@@ -997,6 +997,33 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
     return False
 
 
+def _token_from_web_storage(page, names: tuple[str, ...]) -> str:
+    """从 localStorage/sessionStorage 里找 token（部分站点不写 cookie）。"""
+    try:
+        value = page.evaluate(
+            """(names) => {
+              for (const store of [window.localStorage, window.sessionStorage]) {
+                for (const name of names) {
+                  const v = store.getItem(name);
+                  if (v) return v;
+                }
+                for (let i = 0; i < store.length; i++) {
+                  const k = store.key(i) || '';
+                  if (/token/i.test(k)) {
+                    const v = store.getItem(k);
+                    if (v && v.length >= 16) return v;
+                  }
+                }
+              }
+              return '';
+            }""",
+            list(names),
+        )
+        return str(value or "").strip()
+    except Exception:
+        return ""
+
+
 def is_account_chooser(url: str, text: str) -> bool:
     """是否真在 Google 账号选择器页（而非同意/继续页顶部的账号 chip）。
 
@@ -1101,6 +1128,7 @@ def authorize_site(
         last_progress = time.time()
         last_state = ""
         last_host = ""
+        token_wait_since = 0.0
         while time.time() < deadline:
             page = browser.active_page()
             current_url = page.url or ""
@@ -1190,7 +1218,19 @@ def authorize_site(
                     if str(cookie.get("name") or "") in preset.token_cookie_names and cookie.get("value"):
                         token = str(cookie["value"])
                         break
+                if not token:
+                    token = _token_from_web_storage(page, preset.token_cookie_names)
                 has_signin = any(t.lower() in text.lower() for t in ("sign in", "log in", "登录"))
+                # 回到站点但 token cookie 可能异步写入：先等最多 30 秒拿 token，
+                # 避免无 token 就报成功（下游同步 Freebeat2API 需要 access_token）。
+                if not token and went_through_google and not has_signin:
+                    if not token_wait_since:
+                        token_wait_since = time.time()
+                        trace.append("wait_token")
+                        log_fn(f"{preset.name} 已回站点，等待 token 写入…")
+                    if time.time() - token_wait_since < 30:
+                        page.wait_for_timeout(1500)
+                        continue
                 if token or (went_through_google and not has_signin):
                     cookie_header = browser.cookie_header(preset.cookie_domains)
                     _write_profile_meta(browser.profile_dir, {
