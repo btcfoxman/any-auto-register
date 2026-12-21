@@ -292,14 +292,38 @@ def _json_from_response(response: Any) -> dict[str, Any]:
         try:
             payload = json.loads(text)
         except Exception as exc:
-            content_type = ""
+            headers = {}
             try:
-                content_type = str((response.headers or {}).get("content-type") or "")
+                headers = {str(k).lower(): str(v) for k, v in dict(response.headers or {}).items()}
             except Exception:
                 pass
+            # A 200 HTML body here means the request landed on a Next.js page
+            # instead of the /api/proxy route (redirect, locale middleware or
+            # a broken deployment). Record where it actually landed so the
+            # next occurrence is diagnosable from the log alone.
+            diag = [f"content-type={headers.get('content-type') or 'unknown'}"]
+            final_url = str(getattr(response, "url", "") or "")
+            if final_url:
+                diag.append(f"final-url={final_url}")
+            history = getattr(response, "history", None) or []
+            hops = []
+            for hop in history:
+                hop_headers = {}
+                try:
+                    hop_headers = {str(k).lower(): str(v) for k, v in dict(hop.headers or {}).items()}
+                except Exception:
+                    pass
+                hops.append(
+                    f"{getattr(hop, 'status_code', '?')}->{hop_headers.get('location') or getattr(hop, 'url', '')}"
+                )
+            if hops:
+                diag.append(f"redirects=[{'; '.join(hops)}]")
+            for name in ("x-matched-path", "x-vercel-id", "location"):
+                if headers.get(name):
+                    diag.append(f"{name}={headers[name]}")
             snippet = text[:200].replace("\n", " ")
             raise RuntimeError(
-                f"Freebeat API returned non-JSON body (content-type={content_type or 'unknown'}): {snippet}"
+                f"Freebeat API returned non-JSON body ({', '.join(diag)}): {snippet}"
             ) from exc
     if isinstance(payload, dict):
         return payload

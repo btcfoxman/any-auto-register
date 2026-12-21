@@ -1908,3 +1908,33 @@ def test_freebeat_check_valid_auth_failure_still_invalid(monkeypatch):
     monkeypatch.setattr(platform, "_load_state", boom)
     assert platform.check_valid(object()) is False
     assert platform._last_check_overview["valid"] is False
+
+
+def test_freebeat_non_json_error_reports_final_url_and_redirects():
+    from platforms.freebeat.core import _json_from_response
+
+    class Hop:
+        status_code = 307
+        url = "https://freebeat.ai/api/proxy/v1/user/credits/findCredits"
+        headers = {"location": "/tw"}
+
+    class Response:
+        status_code = 200
+        url = "https://freebeat.ai/tw"
+        history = [Hop()]
+        headers = {
+            "content-type": "text/html; charset=utf-8",
+            "x-matched-path": "/[locale]",
+            "x-vercel-id": "cle1::abc",
+        }
+        text = "<!DOCTYPE html><html></html>"
+
+        def json(self):
+            raise ValueError("not json")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        _json_from_response(Response())
+    message = str(excinfo.value)
+    assert "final-url=https://freebeat.ai/tw" in message
+    assert "307->/tw" in message
+    assert "x-matched-path=/[locale]" in message
