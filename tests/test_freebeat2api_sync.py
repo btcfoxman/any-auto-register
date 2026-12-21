@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from unittest.mock import Mock, patch
 
 from core.base_platform import Account
@@ -169,7 +171,7 @@ def test_sync_account_to_freebeat2api_posts_and_refreshes_balance_and_sign_in():
     assert result["account"]["id"] == 9
     assert result["balance"]["data"]["totalCredits"] == 1000
     assert result["sign_in"]["status"] == "signed"
-    body = post.call_args_list[0].kwargs["json"]
+    body = json.loads(post.call_args_list[0].kwargs["data"])
     assert body["token"] == "tok_123"
     assert body["user_id"] == "user_123"
     assert body["enable_auto_maintenance"] is True
@@ -195,7 +197,7 @@ def test_sync_account_to_freebeat2api_uses_global_auto_maintenance_setting():
             result = sync_account_to_freebeat2api(account)
 
     assert result["ok"] is True
-    body = post.call_args.kwargs["json"]
+    body = json.loads(post.call_args.kwargs["data"])
     assert body["enable_auto_maintenance"] is False
 
 

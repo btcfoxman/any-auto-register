@@ -27,7 +27,8 @@ class Freebeat2ApiClient:
     def _post(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         response = requests.post(
             f"{self.base_url}{path}",
-            json=body or {},
+            # payload 里可能混入 datetime 等对象（checked_at 等），统一转字符串
+            data=json.dumps(body or {}, ensure_ascii=False, default=str).encode("utf-8"),
             headers=self._headers(),
             timeout=self.timeout,
         )
