@@ -1127,11 +1127,45 @@ def is_onboarding_page(url: str, text: str) -> bool:
     return any(marker in lowered for marker in _ONBOARDING_MARKERS)
 
 
+def _onboarding_options(page) -> list[str]:
+    """引导页可见可点项文本（选项卡片常是 div/label，不是 button）。"""
+    try:
+        return page.evaluate(
+            """() => {
+              const out = [];
+              const seen = new Set();
+              for (const el of document.querySelectorAll('button,[role="button"],[role="radio"],label,[class*="option" i],[class*="card" i]')) {
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const text = (el.innerText || '').trim().replace(/\s+/g, ' ');
+                if (!text || text.length > 80 || seen.has(text)) continue;
+                seen.add(text);
+                out.push(text);
+                if (out.length >= 30) break;
+              }
+              return out;
+            }"""
+        ) or []
+    except Exception:
+        return []
+
+
 def _handle_onboarding(page, log_fn) -> str:
-    """引导页：先点个人类选项，再点继续/跳过；返回点到的文本。"""
+    """引导页：先选个人类选项（无则选第一个非导航选项），再点继续/跳过。"""
+    options = _onboarding_options(page)
+    nav = {t.lower() for t in _ONBOARDING_NEXT_TEXTS} | {"back", "返回", "sign in", "log in"}
+    choices = [o for o in options if o.lower() not in nav]
+    if choices:
+        log_fn(f"注册引导选项: {' | '.join(choices[:10])}")
     clicked = _click_exact_text(page, _ONBOARDING_PERSONAL_CHOICES) or _click_text(page, _ONBOARDING_PERSONAL_CHOICES)
+    if not clicked and choices:
+        # 个人关键词没命中：点第一个选项卡片（多为单选必选，不选 Continue 不推进）
+        for option in choices:
+            clicked = _click_exact_text(page, (option,))
+            if clicked:
+                break
     if clicked:
-        log_fn(f"注册引导已选个人选项: {clicked}")
+        log_fn(f"注册引导已选: {clicked}")
         page.wait_for_timeout(800)
     nxt = _click_button_text(page, _ONBOARDING_NEXT_TEXTS) or _click_exact_text(page, _ONBOARDING_NEXT_TEXTS)
     if nxt:
@@ -1388,10 +1422,13 @@ def authorize_site(
                         f"site_{preset.name}_state": "authorized",
                         f"site_{preset.name}_authorized_at": utcnow_iso(),
                     })
+                    still_onboarding = is_onboarding_page(current_url, text)
+                    if still_onboarding:
+                        log_fn(f"{preset.name} 已授权但仍停在注册引导页: {current_url}")
                     log_fn(f"{preset.name} 授权登录成功: {email}（token {'有' if token else '无，靠 cookie 会话'}）")
                     return {
                         "ok": True, "state": "authorized", "site": preset.name, "email": email,
-                        "message": f"{preset.name} 已通过 Google 授权登录",
+                        "message": f"{preset.name} 已通过 Google 授权登录" + ("（仍停在注册引导页）" if still_onboarding else ""),
                         "token": token,
                         "cookies": cookies,
                         "cookie_header": cookie_header,
