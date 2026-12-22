@@ -343,6 +343,7 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
         { key: 'google_keepalive_relogin', label: '失效自动重登', placeholder: 'true' },
         { key: 'google_cf_hook', label: 'CF 验证钩子(module:function)', placeholder: '' },
         { key: 'google_cf_wait_seconds', label: 'CF 自愈等待秒数', placeholder: '25' },
+        { key: 'google_cf_rotate_retries', label: 'CF 未通过自动换代理重试次数(0关闭)', placeholder: '2' },
       ],
     }],
   },

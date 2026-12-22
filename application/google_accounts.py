@@ -155,6 +155,85 @@ class GoogleAccountsService:
         except Exception:
             pass
 
+    # -- 代理轮换 -------------------------------------------------------------
+    def _current_proxy(self, account_id: int) -> str:
+        try:
+            overview = dict(self.accounts.get_account(int(account_id)).get("overview") or {})
+        except Exception:
+            overview = {}
+        return str(overview.get("google_proxy_url") or "").strip()
+
+    def _rotate_proxy(self, account_id: int, *, log_fn: Callable[[str], None] = print) -> tuple[str, str]:
+        """换一个新出口 IP 并绑定为粘性代理，返回 (新代理, 来源)。
+
+        CF 验证器反复失败（含人工点击）通常是出口 IP 被限制，换 IP 是
+        正解。优先动态 provider，其次静态代理池抽取并排除当前代理；
+        池里只有一个/抽到的都是当前代理时明确报错，不假装已切换。
+        """
+        model = self._get_model(account_id)
+        current = self._current_proxy(account_id)
+        new_proxy, source = "", ""
+        try:
+            from core.proxy_providers import get_dynamic_proxy
+
+            dynamic = str(get_dynamic_proxy() or "").strip()
+        except Exception as exc:
+            log_fn(f"动态代理 provider 取代理失败，改走静态代理池: {exc}")
+            dynamic = ""
+        if dynamic and dynamic != current:
+            new_proxy, source = dynamic, "动态代理 provider"
+        else:
+            from core.proxy_pool import proxy_pool
+
+            seen: set[str] = set()
+            for _ in range(16):
+                candidate = str(proxy_pool.get_next() or "").strip()
+                if not candidate or candidate == current or candidate in seen:
+                    if candidate:
+                        seen.add(candidate)
+                    continue
+                new_proxy, source = candidate, "静态代理池"
+                break
+        if not new_proxy:
+            raise ValueError(
+                "无可用新代理：动态 provider 未配置/返回当前代理，静态代理池为空或只有一个当前代理，"
+                "请先在代理池添加更多代理或配置动态代理 provider"
+            )
+        if current:
+            try:
+                from core.proxy_pool import proxy_pool
+
+                proxy_pool.report_fail(current)
+            except Exception:
+                pass
+        self._save_overview(account_id, {"google_proxy_url": new_proxy})
+        # 下游站点账号同步换 IP，保持与 Google 账号同出口
+        synced = []
+        for platform in ("freebeat", "elevenlabs"):
+            downstream = self._find(model.email, platform=platform)
+            if downstream and downstream.id:
+                self._save_overview(int(downstream.id), {
+                    "proxy_url": new_proxy, "google_proxy_url": new_proxy,
+                })
+                synced.append(platform)
+        log_fn(
+            f"Google 账号 {model.email} 已切换代理 IP（来源: {source}）"
+            + (f"，已同步下游账号: {', '.join(synced)}" if synced else "")
+        )
+        return new_proxy, source
+
+    def rotate_proxy(
+        self, account_id: int, *, log_fn: Callable[[str], None] = print
+    ) -> dict[str, Any]:
+        """手动切换代理 IP。返回脱敏结果，不回显代理凭证。"""
+        _new_proxy, source = self._rotate_proxy(account_id, log_fn=log_fn)
+        return {
+            "ok": True,
+            "rotated": True,
+            "source": source,
+            "message": f"已切换代理 IP（来源: {source}），下次登录/授权将使用新出口；Google 可能因 IP 变化要求重新验证",
+        }
+
     def browser_viewer_session(self, account_id: int):
         """该账号当前运行中的 VNC 桌面会话（无则 None）。"""
         from core.google_desktop import session_for_key
@@ -320,11 +399,27 @@ class GoogleAccountsService:
         if site == "elevenlabs" and not url:
             from core.config_store import config_store
             url = str(config_store.get("elevenlabs_site_url", "") or "").strip()
-        result = authorize_site(
-            model.email, model.password or "", config,
-            site=site, url=url, log_fn=log_fn,
-        )
-        self._report_proxy(config, bool(result.get("ok")))
+        # CF 验证器未通过多为出口 IP 被限制（人工点击同样失败）：自动轮换
+        # 代理 IP 后重跑授权（profile 保留，只换出口），最多重试配置次数。
+        retries = max(0, int(getattr(config, "cf_rotate_retries", 2) or 0))
+        result: dict[str, Any] = {}
+        for attempt in range(retries + 1):
+            result = authorize_site(
+                model.email, model.password or "", config,
+                site=site, url=url, log_fn=log_fn,
+            )
+            self._report_proxy(config, bool(result.get("ok")))
+            if result.get("ok") or result.get("state") != "challenge_required" or attempt >= retries:
+                break
+            log_fn(f"CF 未通过，切换代理 IP 后重试 ({attempt + 1}/{retries})")
+            try:
+                new_proxy, _source = self._rotate_proxy(account_id, log_fn=log_fn)
+            except Exception as exc:
+                result["message"] = (
+                    f"{result.get('message') or 'CF 验证未通过'}；自动切换代理失败: {exc}"
+                )
+                break
+            config.proxy = new_proxy
         self._save_overview(account_id, {
             f"google_site_{result['site']}_state": result["state"],
             f"google_site_{result['site']}_checked_at": utcnow_iso(),

@@ -1417,6 +1417,9 @@ function ActionMenu({
                 <button key={a.id}
                   onClick={() => {
                     setOpen(false)
+                    if (a.id === 'rotate_proxy' && !confirm('确认切换代理 IP？将换一个新的出口 IP 并绑定该账号（下游 Freebeat/ElevenLabs 账号同步），Google 可能因 IP 变化要求重新验证。')) {
+                      return
+                    }
                     if (Array.isArray(a.params) && a.params.length > 0) {
                       setPendingAction({
                         action: a,

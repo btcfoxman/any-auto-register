@@ -103,6 +103,7 @@ class GoogleProfileConfig:
     keepalive_relogin: bool = True
     cf_hook: str = ""
     cf_wait_seconds: int = 25
+    cf_rotate_retries: int = 2
     ignore_https_errors: bool = False
 
     @classmethod
@@ -139,6 +140,7 @@ class GoogleProfileConfig:
             keepalive_relogin=_as_bool(pick("google_keepalive_relogin", "true"), True),
             cf_hook=pick("google_cf_hook", ""),
             cf_wait_seconds=_as_int(pick("google_cf_wait_seconds", "25"), 25, lo=0, hi=300),
+            cf_rotate_retries=_as_int(pick("google_cf_rotate_retries", "2"), 2, lo=0, hi=10),
             ignore_https_errors=_as_bool(pick("google_ignore_https_errors", "false"), False),
         )
 

@@ -44,7 +44,7 @@ class ConfigRepository:
         "google_login_timeout_seconds",
         "google_keepalive_enabled", "google_keepalive_interval_seconds",
         "google_keepalive_relogin",
-        "google_cf_hook", "google_cf_wait_seconds", "google_ignore_https_errors",
+        "google_cf_hook", "google_cf_wait_seconds", "google_cf_rotate_retries", "google_ignore_https_errors",
     }
 
     def __init__(self, definitions: ProviderDefinitionsRepository | None = None):

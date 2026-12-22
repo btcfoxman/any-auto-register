@@ -139,6 +139,7 @@ class GooglePlatform(BasePlatform):
                 {"key": "url", "label": "站点 URL(通用流程)", "type": "text"},
                 {"key": "proxy_url", "label": "代理(可选)", "type": "text"},
             ]},
+            {"id": "rotate_proxy", "label": "切换代理IP", "params": []},
             {"id": "stop_keepalive", "label": "停止自动保活", "params": []},
             {"id": "resume_keepalive", "label": "恢复自动保活", "params": []},
         ]
@@ -179,6 +180,12 @@ class GooglePlatform(BasePlatform):
             )
             return {"ok": bool(result.get("ok")), "data": result,
                     "error": "" if result.get("ok") else str(result.get("message") or "")}
+        if action_id == "rotate_proxy":
+            try:
+                result = service.rotate_proxy(account_id, log_fn=self.log)
+            except Exception as exc:
+                return {"ok": False, "data": {}, "error": str(exc)}
+            return {"ok": True, "data": result, "error": ""}
         if action_id in {"stop_keepalive", "resume_keepalive"}:
             disabled = action_id == "stop_keepalive"
             service._save_overview(account_id, {"google_keepalive_disabled": disabled})

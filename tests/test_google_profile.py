@@ -225,7 +225,7 @@ def test_google_platform_registered_with_actions():
     action_ids = [a["id"] for a in GooglePlatform().get_platform_actions()]
     assert action_ids == [
         "google_login", "keepalive_sync", "authorize_freebeat", "authorize_elevenlabs", "authorize_higgsfield",
-        "authorize_site", "stop_keepalive", "resume_keepalive",
+        "authorize_site", "rotate_proxy", "stop_keepalive", "resume_keepalive",
     ]
 
 
