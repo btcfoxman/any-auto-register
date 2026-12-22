@@ -374,24 +374,12 @@ def read_profile_meta(email: str, config: GoogleProfileConfig) -> dict[str, Any]
         return {}
 
 
-def _proxy_config(proxy: str) -> dict[str, str] | None:
-    if not proxy:
-        return None
-    parsed = urlparse(proxy)
-    if not parsed.scheme or not parsed.hostname or not parsed.port:
-        return {"server": proxy}
-    config = {"server": f"{parsed.scheme}://{parsed.hostname}:{parsed.port}"}
-    if parsed.username:
-        config["username"] = parsed.username
-    if parsed.password:
-        config["password"] = parsed.password
-    return config
-
-
 class GoogleProfileBrowser:
-    """一个 Google 账号的持久 profile 浏览器（Playwright persistent context）。
+    """一个 Google 账号的持久 profile 浏览器（CDP 直连，不用 Playwright）。
 
-    同一 profile 同时只允许一个实例（进程内锁 + Chromium 自身的 profile 锁）。
+    Chromium 子进程 + --user-data-dir=profile + CDP 驱动（vid2api 同款，
+    见 core/google_cdp.py）。同一 profile 同时只允许一个实例
+    （进程内锁 + Chromium 自身的 profile 锁）。
     """
 
     def __init__(
@@ -407,8 +395,7 @@ class GoogleProfileBrowser:
         self.profile_dir = profile_dir_for(self.email, config)
         self._lock = _profile_lock(self.profile_dir)
         self._locked = False
-        self._pw = None
-        self.context = None
+        self.context = None  # CdpBrowser（context 兼容层：pages/cookies/close）
         self.page = None
         self.desktop = None  # GoogleDesktop | None（VNC 桌面，见 core/google_desktop.py）
 
@@ -417,12 +404,12 @@ class GoogleProfileBrowser:
             raise RuntimeError(f"Google profile 正被占用（{self.email}），稍后再试")
         self._locked = True
         try:
-            from playwright.sync_api import sync_playwright
+            from core.google_cdp import launch_cdp_browser
 
             self.profile_dir.mkdir(parents=True, exist_ok=True)
             # vid2api 同款 VNC：组件齐全时浏览器 headed 跑在该 profile
             # 独立 Xvfb 桌面上，账号页「查看浏览器」经 noVNC 实时看/操作；
-            # 组件缺失（本地开发）回退原 headless 配置。
+            # 组件缺失（本地开发）回退 headless。
             from core.google_desktop import GoogleDesktop, desktop_available, register_session
             display = ""
             if desktop_available():
@@ -435,30 +422,16 @@ class GoogleProfileBrowser:
                     self.log(f"VNC 桌面启动失败，回退 headless: {exc}")
                     self.desktop = None
                     display = ""
-            self._pw = sync_playwright().start()
-            kwargs: dict[str, Any] = {
-                "headless": False if display else self.config.headless,
-                "locale": "en-US",
-                "viewport": {"width": 1280, "height": 800},
-                "ignore_https_errors": self.config.ignore_https_errors,
-                "args": [
-                    "--no-sandbox",
-                    "--disable-dev-shm-usage",
-                    "--disable-blink-features=AutomationControlled",
-                ],
-            }
-            proxy_cfg = _proxy_config(self.config.proxy)
-            if proxy_cfg:
-                kwargs["proxy"] = proxy_cfg
-            if self.config.browser_executable_path:
-                kwargs["executable_path"] = self.config.browser_executable_path
-            elif self.config.browser_channel:
-                kwargs["channel"] = self.config.browser_channel
-            if display:
-                kwargs["env"] = {**os.environ, "DISPLAY": display}
-                kwargs["args"] = [*kwargs["args"], "--window-size=1280,800", "--window-position=0,0"]
-            self.context = self._pw.chromium.launch_persistent_context(str(self.profile_dir), **kwargs)
-            pages = [p for p in self.context.pages if not p.is_closed()]
+            self.context = launch_cdp_browser(
+                self.profile_dir,
+                proxy=self.config.proxy,
+                headless=self.config.headless,
+                display=display,
+                executable=self.config.browser_executable_path,
+                channel=self.config.browser_channel,
+                ignore_https_errors=self.config.ignore_https_errors,
+            )
+            pages = self.pages()
             self.page = pages[0] if pages else self.context.new_page()
             return self
         except Exception:
@@ -471,14 +444,8 @@ class GoogleProfileBrowser:
                 self.context.close()
         except Exception:
             pass
-        try:
-            if self._pw:
-                self._pw.stop()
-        except Exception:
-            pass
         self.context = None
         self.page = None
-        self._pw = None
         if self.desktop is not None:
             from core.google_desktop import unregister_session
             unregister_session(profile_key(self.email), self.desktop)
@@ -1232,14 +1199,14 @@ def _challenge_snapshot(page) -> dict:
 
 def _click_cf_widget(page, log_fn, frame: dict | None = None) -> bool:
     """点击 CF 复选框（vid2api _click_cf_widget 兜底链）：
-    snapshot 帧坐标 → page.frames 帧元素 bounding_box 命中 →
+    snapshot 帧坐标 → frames 帧元素 bounding_box（DOM pierce）命中 →
     帧内 checkbox/label locator。点到返回 True。"""
     if frame:
         x, y = _turnstile_checkbox_point(frame)
         human_click(page, x, y)
         log_fn(f"已模拟人工点击验证复选框 ({int(x)},{int(y)})")
         return True
-    # page.frames：挑战帧元素在顶层页的命中盒（浏览器自身 hit-testing）
+    # frames：挑战帧元素在顶层页的命中盒（DOM pierce + 浏览器 hit-testing）
     for part in ("challenges.cloudflare.com", "challenge-platform", "hcaptcha.com"):
         try:
             for fr in page.frames:

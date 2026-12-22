@@ -1,7 +1,7 @@
 """vid2api 同款 VNC 桌面：每个 Google profile 独立 Xvfb + fluxbox + x11vnc。
 
-移植自 vid2api app/browser_login.py 的 LoginDesktop（同步版，适配本项目
-Playwright sync 在工作线程里运行）：
+移植自 vid2api app/browser_login.py 的 LoginDesktop（同步版，CDP 浏览器
+在工作线程里运行）：
 
 - Xvfb 用 ``-displayfd 1`` 让系统分配空闲显示号，不抢共享 :99；
 - x11vnc 只监听 127.0.0.1 随机端口 + 随机密码（passwdfile 0600），
