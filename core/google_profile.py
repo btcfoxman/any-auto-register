@@ -2029,7 +2029,9 @@ def authorize_site(
                     }
                 # 账号在选择器里是 Signed out：选完会要求输密码，授权流程内直接补登
                 if state == "password" or page.locator('input[type="password"]:visible').count():
-                    if password and _type_into(page, 'input[type="password"]:visible', password):
+                    if not password:
+                        log_fn("Google 要求输密码但账号未保存密码，无法补登")
+                    elif _type_into(page, 'input[type="password"]:visible', password):
                         trace.append("google_password_entered")
                         log_fn("Google 要求输密码（账号已登出），已填入并继续")
                         if not _click_text(page, ("Next", "下一步")):
@@ -2037,6 +2039,9 @@ def authorize_site(
                         last_progress = time.time()
                         _safe_wait(page, 2200)
                         continue
+                    elif password and "google_password_fill_failed" not in trace:
+                        trace.append("google_password_fill_failed")
+                        log_fn("Google 密码框填入失败，继续重试")
                 if state == "identifier" or page.locator('#identifierId').count():
                     if _type_into(page, '#identifierId, input[name="identifier"], input[type="email"]', email):
                         trace.append("google_identifier_entered")
