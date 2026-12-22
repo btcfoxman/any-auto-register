@@ -1370,7 +1370,7 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
             if now - blocked_since >= 60:
                 log_fn(CF_BLOCKED_MESSAGE)
                 return False
-            if now - blocked_last_refresh >= 12 and not embedded:
+            if now - started >= 60 and now - blocked_last_refresh >= 30 and not embedded:
                 blocked_last_refresh = now
                 try:
                     page.reload(wait_until="domcontentloaded", timeout=30000)
@@ -1404,7 +1404,9 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
         # widget 未出现才刷新等待出现；已出现只点不刷；刚点过有沉降窗。
         # embedded（sso-callback）绝不刷新：auth_attempt_id 一次性，
         # 页面先 Wait 再出验证器，刷新会让 security check 直接失败。
-        if not embedded and now - last_refresh >= 12 and now - last_click >= 20 and not widget_present:
+        # Wait 阶段先耐心等验证器渲染：首次至少等 60s 才刷新，之后每 30s，
+        # 急着刷新会打断 CF 挑战加载（用户实测）。
+        if not embedded and now - started >= 60 and now - last_refresh >= 30 and now - last_click >= 20 and not widget_present:
             try:
                 page.reload(wait_until="domcontentloaded", timeout=30000)
             except Exception:
