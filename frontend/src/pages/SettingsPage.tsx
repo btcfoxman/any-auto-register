@@ -368,7 +368,7 @@ export default function SettingsPage({
   const tab = searchParams.get('tab') || 'general'
 
   // Config center sub-tabs render the shared Settings form.
-  const configTabs = ['register', 'mailbox', 'captcha', 'sms', 'elevenlabs', 'higg', 'google', 'freebeat', 'quickframe', 'imgs_weryai', 'chatgpt']
+  const configTabs = ['register', 'mailbox', 'captcha', 'sms', 'elevenlabs', 'higg', 'google', 'freebeat', 'chatgpt']
   const isConfigTab = configTabs.includes(tab)
 
   // Page title mapping
@@ -382,7 +382,6 @@ export default function SettingsPage({
     higg: 'Higgsfield',
     google: 'Google 授权邮箱',
     freebeat: 'Freebeat',
-    imgs_weryai: 'ImgsWeryai',
     proxies: '代理资源',
     chatgpt: 'ChatGPT',
     advanced: '高级设置',

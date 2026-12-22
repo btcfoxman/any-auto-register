@@ -386,50 +386,6 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
     }],
   },
   {
-    id: 'quickframe', label: 'QuickFrame', icon: Shield,
-    sections: [{
-      section: 'QuickFrame 自动心跳保活',
-      desc: '按捕获记录执行 /session、/token、auth.checkSession 保活链路，并同步下游状态。',
-      items: [
-        { key: 'quickframe_keepalive_enabled', label: '启用自动保活', placeholder: 'true' },
-        { key: 'quickframe_heartbeat_interval_seconds', label: '心跳间隔秒数', placeholder: '300' },
-      ],
-    }, {
-      section: 'QuickFrame2API',
-      desc: '同步 QuickFrame token、Cookie、账号状态到 quickframe2api，供下游自动化使用。',
-      items: [
-        { key: 'quickframe2api_url', label: '接口地址', placeholder: 'http://127.0.0.1:8789' },
-        { key: 'quickframe2api_api_key', label: '接口密钥', placeholder: 'sk-test-api-key', secret: true },
-        { key: 'quickframe2api_max_concurrency', label: '最大并发', placeholder: '1' },
-        { key: 'quickframe2api_enable_auto_maintenance', label: '启用远端维护', placeholder: 'true' },
-      ],
-    }],
-  },
-  {
-    id: 'imgs_weryai', label: 'ImgsWeryai', icon: Shield,
-    sections: [{
-      section: 'ImgsWeryai keepalive',
-      desc: 'Refresh WeryAI account credits and sync account state to imgs2api in the background.',
-      items: [
-        { key: 'imgs_weryai_keepalive_enabled', label: 'Enable keepalive', placeholder: 'true' },
-        { key: 'imgs_weryai_heartbeat_interval_seconds', label: 'Heartbeat interval seconds', placeholder: '300' },
-        { key: 'imgs_weryai_daily_sign_in_enabled', label: 'Enable daily sign-in', placeholder: 'true' },
-        { key: 'imgs_weryai_daily_sign_in_day', label: 'Daily sign-in day override', placeholder: 'optional' },
-      ],
-    }, {
-      section: 'Imgs2API',
-      desc: 'Sync WeryAI token, team/product IDs, device fingerprint, cookies, proxy and credit state to imgs2api.',
-      items: [
-        { key: 'imgs2api_url', label: 'API URL', placeholder: 'http://127.0.0.1:8790' },
-        { key: 'imgs2api_api_key', label: 'API key', placeholder: 'sk-test-api-key', secret: true },
-        { key: 'imgs2api_max_concurrency', label: 'Max concurrency', placeholder: '1' },
-        { key: 'imgs2api_auto_sync_after_register', label: 'Auto sync after register', placeholder: 'true' },
-        { key: 'imgs2api_enable_auto_maintenance', label: 'Remote maintenance', placeholder: 'true' },
-        { key: 'imgs2api_proxy_host_override', label: 'Proxy host override', placeholder: '192.168.3.5' },
-      ],
-    }],
-  },
-  {
     id: 'platform_caps', label: '高级：平台能力', icon: Sliders,
     sections: [],
   },
