@@ -154,6 +154,12 @@ class GoogleAccountsService:
         except Exception:
             pass
 
+    def live_screenshot_path(self, account_id: int):
+        """实时浏览器截图路径（profile/live.png），不存在返回 None。"""
+        model = self._get_model(account_id)
+        path = profile_dir_for(model.email, self._config()) / "live.png"
+        return path if path.is_file() else None
+
     def list_google_accounts(self) -> list[dict[str, Any]]:
         config = self._config()
         with Session(engine) as session:

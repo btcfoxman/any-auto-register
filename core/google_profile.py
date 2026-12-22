@@ -25,6 +25,7 @@ import hashlib
 import importlib
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -407,6 +408,7 @@ class GoogleProfileBrowser:
         self._pw = None
         self.context = None
         self.page = None
+        self._live_shot_at = 0.0
 
     def __enter__(self) -> "GoogleProfileBrowser":
         if not self._lock.acquire(blocking=False):
@@ -498,6 +500,24 @@ class GoogleProfileBrowser:
             return str(path)
         except Exception:
             return ""
+
+    def live_shot(self, *, force: bool = False) -> None:
+        """实时查看：约每 2 秒把当前页截图原子写到 profile/live.png。
+        Playwright sync API 非线程安全，只能在主循环里节流调用。"""
+        now = time.time()
+        if not force and now - self._live_shot_at < 2:
+            return
+        self._live_shot_at = now
+        try:
+            page = self.active_page()
+            if page is None or page.is_closed():
+                return
+            self.profile_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.profile_dir / "live.png.tmp"
+            page.screenshot(path=str(tmp))
+            os.replace(tmp, self.profile_dir / "live.png")
+        except Exception:
+            pass
 
     def cookies(self, domain_substrings: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         if not self.context:
@@ -785,6 +805,7 @@ def _login_google_in_browser(
     last_state = ""
     stall_rounds = 0
     while time.time() < deadline:
+        browser.live_shot()
         page = browser.active_page()
         url = page.url or ""
         text = _page_text(page)
@@ -992,47 +1013,221 @@ def _load_cf_hook(spec: str) -> Callable[..., bool] | None:
 
 
 def _turnstile_checkbox_point(rect: dict) -> tuple[float, float]:
-    """Turnstile 复选框在 iframe 左侧约 28px、垂直居中（vid2api 同款点法）。"""
-    return (float(rect["x"]) + 28, float(rect["y"]) + float(rect["height"]) / 2)
+    """复选框点位（vid2api _click_cf_widget 同款）：帧左 +28，
+    纵向 min(28, max(10, height//2))——不是几何中心。"""
+    height = float(rect.get("height") or 0)
+    return (float(rect["x"]) + 28, float(rect["y"]) + min(28, max(10, height // 2)))
+
+
+# ---- Cloudflare 识别与点击：移植 vid2api refill_login 的成熟做法 ----
+# snapshot 扫描 shadow roots + 同源 cdn-cgi wrapper 内嵌帧的绝对坐标；
+# human_click 曲线接近（瞬移点击会被挑战遥测拒绝）；cf_gate 节奏
+# （widget 未出现才刷新、已出现只点不刷、点击冷却、新帧立即点）。
+
+_CF_BLOCKED_RE = re.compile(
+    r"(incompatible browser extension or network configuration"
+    r"|blocked the security verification process"
+    r"|安全验证过程.*被阻止|扩展程序或网络设置.*阻止)",
+    re.I,
+)
+
+CF_BLOCKED_MESSAGE = (
+    "CF 验证组件被网络/浏览器配置拦截：页面显示验证过程已被阻止"
+    "（challenges.cloudflare.com 不可达或验证请求被拦截），自动点击无法通过；"
+    "请检查该账号代理出口能否访问 challenges.cloudflare.com、防火墙/分流规则"
+    "是否放行验证请求，处理后重试授权"
+)
+
+_CHALLENGE_SNAPSHOT_JS = r"""
+(() => {
+  const iframes = [];
+  // Challenge widgets hide inside shadow roots (the CF interstitial
+  // keeps its Turnstile in one): collect every open shadow root.
+  const roots = [document];
+  const collectRoots = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) { roots.push(el.shadowRoot); collectRoots(el.shadowRoot); }
+    }
+  };
+  collectRoots(document);
+  for (const root of roots) {
+    for (const el of root.querySelectorAll('iframe')) {
+      const r = el.getBoundingClientRect();
+      iframes.push({src: el.src || '', x: Math.round(r.left), y: Math.round(r.top),
+                    width: Math.round(r.width), height: Math.round(r.height)});
+    }
+  }
+  // Same-origin iframe documents (the CF /cdn-cgi/challenge-platform/
+  // wrapper) are readable: surface nested frames with absolute
+  // coordinates, otherwise clicks land on the outer frame's corner.
+  const scanInner = (doc, ox, oy) => {
+    for (const sub of doc.querySelectorAll('iframe')) {
+      const sr = sub.getBoundingClientRect();
+      if (sr.width <= 0 || sr.height <= 0) continue;
+      const ax = ox + Math.round(sr.left), ay = oy + Math.round(sr.top);
+      iframes.push({src: sub.src || '', x: ax, y: ay,
+                    width: Math.round(sr.width), height: Math.round(sr.height), nested: true});
+      try { if (sub.contentDocument) scanInner(sub.contentDocument, ax, ay); } catch (e) {}
+    }
+  };
+  for (const frame of [...iframes]) {
+    try {
+      const el = [...document.querySelectorAll('iframe')].find(e => (e.src || '') === frame.src);
+      if (el && el.contentDocument) scanInner(el.contentDocument, frame.x, frame.y);
+    } catch (e) { /* cross-origin: keep the outer rect */ }
+  }
+  return {iframes,
+          turnstileKey: document.querySelector('[data-sitekey]')?.getAttribute('data-sitekey') || ''};
+})()
+"""
+
+
+def identify_challenge_frames(iframes: list[dict], turnstile_key: str = "") -> dict | None:
+    """从 snapshot iframe 列表识别验证帧（vid2api _captcha_frame 同款，
+    另加 hCaptcha checkbox）。返回 {kind, sitekey, frame} 或 None；
+    cdn-cgi wrapper 只作无内嵌帧时的兜底。"""
+    from urllib.parse import parse_qs, urlsplit
+
+    wrapper = None
+    for frame in iframes or []:
+        src = str(frame.get("src") or "")
+        if "challenges.cloudflare.com" in src:
+            key = (parse_qs(urlsplit(src).query).get("sitekey") or [""])[0]
+            return {"kind": "turnstile", "sitekey": key or turnstile_key, "frame": frame}
+        if "cdn-cgi/challenge-platform" in src:
+            # 同源 wrapper 的 src 也含 turnstile 字样，必须先于泛 turnstile 匹配，
+            # 否则会拿 wrapper 的大框坐标点错位置（内嵌帧才是精确坐标）
+            wrapper = wrapper or frame
+            continue
+        if "turnstile" in src:
+            key = (parse_qs(urlsplit(src).query).get("sitekey") or [""])[0]
+            return {"kind": "turnstile", "sitekey": key or turnstile_key, "frame": frame}
+        if "hcaptcha.com" in src and "frame=checkbox" in src:
+            return {"kind": "hcaptcha", "sitekey": "", "frame": frame}
+        if "recaptcha" in src and "anchor" in src:
+            key = (parse_qs(urlsplit(src).query).get("k") or [""])[0]
+            return {"kind": "recaptcha", "sitekey": key, "frame": frame}
+    if wrapper is not None:
+        return {"kind": "turnstile", "sitekey": turnstile_key, "frame": wrapper}
+    if turnstile_key:
+        return {"kind": "turnstile", "sitekey": turnstile_key, "frame": None}
+    return None
+
+
+def is_cf_blocked(text: str) -> bool:
+    return bool(_CF_BLOCKED_RE.search(str(text or "")))
+
+
+def human_click_path(sx: float, sy: float, x: float, y: float, *,
+                     steps: int, bend: float, jitters: list[tuple[float, float]]) -> list[tuple[int, int]]:
+    """human_click 的接近轨迹（纯函数）：smoothstep ease + 中段弯曲 + 抖动。"""
+    points = []
+    for i in range(1, steps + 1):
+        t = i / steps
+        ease = t * t * (3 - 2 * t)
+        px = sx + (x - sx) * ease + bend * (1 - abs(2 * t - 1))
+        py = sy + (y - sy) * ease
+        jx, jy = jitters[i - 1] if i - 1 < len(jitters) else (0.0, 0.0)
+        points.append((round(px + jx), round(py + jy)))
+    return points
+
+
+def human_click(page, x: float, y: float) -> None:
+    """像人一样点击（vid2api Page.human_click 移植）：曲线接近 +
+    微调 + hover dwell + press/release 间隔。挑战遥测看移动历史与
+    hover 时长，瞬移点击会被拒绝。"""
+    x, y = int(x), int(y)
+    sx, sy = getattr(page, "_human_mouse", None) or (max(0, x - 220), max(0, y - 130))
+    steps = random.randint(10, 14)
+    bend = random.uniform(-26, 26)
+    jitters = [(random.uniform(-1.5, 1.5), random.uniform(-1.5, 1.5)) for _ in range(steps)]
+    for px, py in human_click_path(sx, sy, x, y, steps=steps, bend=bend, jitters=jitters):
+        page.mouse.move(px, py)
+        page.wait_for_timeout(int(random.uniform(30, 80)))
+    for _ in range(2):
+        page.mouse.move(x + random.randint(-2, 2), y + random.randint(-2, 2))
+        page.wait_for_timeout(int(random.uniform(50, 110)))
+    page.mouse.move(x, y)
+    page.wait_for_timeout(int(random.uniform(250, 500)))  # hover dwell
+    page.mouse.down()
+    page.wait_for_timeout(int(random.uniform(80, 150)))
+    page.mouse.up()
+    try:
+        page._human_mouse = (x, y)
+    except Exception:
+        pass
+    page.wait_for_timeout(300)
+
+
+def _challenge_snapshot(page) -> dict:
+    try:
+        snap = page.evaluate(_CHALLENGE_SNAPSHOT_JS)
+        return snap if isinstance(snap, dict) else {}
+    except Exception:
+        return {}
+
+
+def _click_cf_widget(page, log_fn, frame: dict | None = None) -> bool:
+    """点击 CF 复选框（vid2api _click_cf_widget 兜底链）：
+    snapshot 帧坐标 → page.frames 帧元素 bounding_box 命中 →
+    帧内 checkbox/label locator。点到返回 True。"""
+    if frame:
+        x, y = _turnstile_checkbox_point(frame)
+        human_click(page, x, y)
+        log_fn(f"已模拟人工点击验证复选框 ({int(x)},{int(y)})")
+        return True
+    # page.frames：挑战帧元素在顶层页的命中盒（浏览器自身 hit-testing）
+    for part in ("challenges.cloudflare.com", "challenge-platform", "hcaptcha.com"):
+        try:
+            for fr in page.frames:
+                if part not in (fr.url or ""):
+                    continue
+                box = fr.frame_element().bounding_box()
+                if not box:
+                    continue
+                rect = {"x": box["x"], "y": box["y"], "width": box["width"], "height": box["height"]}
+                x, y = _turnstile_checkbox_point(rect)
+                human_click(page, x, y)
+                log_fn(f"已模拟人工点击验证复选框（帧命中盒 {part}）({int(x)},{int(y)})")
+                return True
+        except Exception:
+            continue
+    # 帧内找 checkbox/label 直接点
+    try:
+        for fr in page.frames:
+            url = fr.url or ""
+            if not any(part in url for part in ("challenges.cloudflare.com", "challenge-platform", "hcaptcha.com")):
+                continue
+            for selector in ('input[type="checkbox"]', '[role="checkbox"]', "label"):
+                try:
+                    locator = fr.locator(selector).first
+                    if locator.count() and locator.is_visible():
+                        box = locator.bounding_box()
+                        if box:
+                            human_click(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                        else:
+                            locator.click(timeout=3000)
+                        log_fn(f"已点击验证帧内 {selector}")
+                        return True
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return False
 
 
 def _click_turnstile_checkbox(page, log_fn) -> bool:
-    """找 Turnstile/CF iframe 并点击其复选框位置；点到返回 True。"""
-    try:
-        rects = page.evaluate(
-            """() => {
-              const out = [];
-              const scan = (doc, ox, oy) => {
-                // CF interstitial 的 Turnstile 藏在 shadow root 里，必须穿透扫描
-                for (const el of doc.querySelectorAll('*')) {
-                  if (el.shadowRoot) scan(el.shadowRoot, ox, oy);
-                }
-                for (const el of doc.querySelectorAll('iframe')) {
-                  const r = el.getBoundingClientRect();
-                  if (r.width <= 0 || r.height <= 0) continue;
-                  const src = el.src || '';
-                  if (/challenges\.cloudflare\.com|turnstile|cdn-cgi\/challenge|hcaptcha\.com.*frame=checkbox/i.test(src)
-                      || (r.width >= 280 && r.width <= 340 && r.height >= 55 && r.height <= 90)) {
-                    out.push({x: ox + r.left, y: oy + r.top, width: r.width, height: r.height, src});
-                  }
-                  try { if (el.contentDocument) scan(el.contentDocument, ox + r.left, oy + r.top); } catch (e) {}
-                }
-              };
-              scan(document, 0, 0);
-              return out;
-            }"""
+    """识别验证帧并模拟人工点击（内嵌小组件场景用）。"""
+    snap = _challenge_snapshot(page)
+    found = identify_challenge_frames(snap.get("iframes") or [], snap.get("turnstileKey") or "")
+    if found and found.get("frame"):
+        frame = found["frame"]
+        log_fn(
+            f"识别到 {found['kind']} 验证帧: {str(frame.get('src') or '')[:90]} "
+            f"@({frame.get('x')},{frame.get('y')}) {frame.get('width')}x{frame.get('height')}"
         )
-    except Exception:
-        return False
-    for rect in rects or []:
-        try:
-            x, y = _turnstile_checkbox_point(rect)
-            page.mouse.click(x, y)
-            log_fn(f"已点击验证复选框 Turnstile/hCaptcha ({int(x)},{int(y)})")
-            return True
-        except Exception:
-            continue
-    return False
+        return _click_cf_widget(page, log_fn, frame=frame)
+    return _click_cf_widget(page, log_fn)
 
 
 def _yescaptcha_client_key() -> str:
@@ -1061,8 +1256,7 @@ def _solve_turnstile_with_yescaptcha(page, log_fn) -> bool:
     """CF 点击/自愈失败时用项目 YesCaptcha 求解 Turnstile 并注入 token。"""
     key = _yescaptcha_client_key()
     if not key:
-        log_fn("CF 未通过且未配置 YesCaptcha Key，无法求解 Turnstile")
-        return False
+        return False  # 最后兜底而已：无 key 静默跳过，不刷屏
     try:
         site_key = page.evaluate(
             """() => {
@@ -1104,38 +1298,87 @@ def _solve_turnstile_with_yescaptcha(page, log_fn) -> bool:
         return False
 
 
+
 def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfig, log_fn) -> bool:
-    """CF 卡点：先等自愈，再点 Turnstile 复选框（vid2api 同款），最后调用户 hook。"""
+    """CF 处理（vid2api cf_gate 节奏移植）：预算 300s；
+    widget 未出现时每 12s 刷新等待出现；已出现只点击不刷新；
+    点击冷却 15s、新帧出现立即点；blocked 页刷新重试 60s 后
+    报网络诊断。YesCaptcha/hook 仅最后兜底。"""
     page = browser.active_page()
-    wait_seconds = max(60, config.cf_wait_seconds)
-    deadline = time.time() + wait_seconds
-    clicks = 0
-    log_fn(f"命中 Cloudflare 验证，等待自愈/点击复选框（最多 {wait_seconds}s）…")
+    budget = max(300, config.cf_wait_seconds)
+    started = time.time()
+    deadline = started + budget
+    last_refresh = started
+    last_click = 0.0
+    last_click_attempt = 0.0
+    last_frame_key = None
+    blocked_since = None
+    blocked_last_refresh = 0.0
+    log_fn(f"命中 Cloudflare 验证，按 vid2api 节奏处理（预算 {budget}s，可在账号页「查看浏览器」实时看）…")
     while time.time() < deadline:
-        if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
+        browser.live_shot()
+        if page.is_closed():
+            page = browser.active_page()
+        text = _page_text(page)
+        title = ""
+        try:
+            title = page.title()
+        except Exception:
+            pass
+        if not is_cloudflare_challenge(page.url or "", title, text):
             return True
-        # 给自愈几秒后开始点复选框，最多点 3 次、间隔等待验证完成
-        if clicks < 6 and time.time() > deadline - wait_seconds + 5:
-            if _click_turnstile_checkbox(page, log_fn):
-                clicks += 1
-                page.wait_for_timeout(6000)
-                continue
-            elif clicks == 0:
-                log_fn("CF 页未找到 Turnstile iframe（可能纯 JS 挑战），刷新页面重试…")
-                clicks = -1  # 只提示一次，后续仍尝试点击
+        now = time.time()
+        if is_cf_blocked(f"{title}\n{text}"):
+            if blocked_since is None:
+                blocked_since = now
+                log_fn("CF 验证组件被拦截（blocked 页），刷新重试约 60s…")
+            if now - blocked_since >= 60:
+                log_fn(CF_BLOCKED_MESSAGE)
+                return False
+            if now - blocked_last_refresh >= 12:
+                blocked_last_refresh = now
                 try:
                     page.reload(wait_until="domcontentloaded", timeout=30000)
                 except Exception:
                     pass
+            page.wait_for_timeout(1500)
+            continue
+        blocked_since = None
+        snap = _challenge_snapshot(page)
+        found = identify_challenge_frames(snap.get("iframes") or [], snap.get("turnstileKey") or "")
+        frame = found.get("frame") if found else None
+        frame_key = None
+        if frame:
+            frame_key = (frame.get("x"), frame.get("y"), frame.get("width"), frame.get("height"))
+            if frame_key != last_frame_key:
+                log_fn(
+                    f"识别到 {found['kind']} 验证帧: {str(frame.get('src') or '')[:90]} "
+                    f"@({frame.get('x')},{frame.get('y')}) {frame.get('width')}x{frame.get('height')}"
+                    f"{'（内嵌帧）' if frame.get('nested') else ''}"
+                )
+        widget_present = bool(found and (frame or found.get("sitekey")))
+        # 点击尝试本身也是出现探针：新帧立即点，否则 15s 冷却
+        if now - last_click_attempt >= 15 or (frame_key is not None and frame_key != last_frame_key):
+            last_click_attempt = now
+            if _click_cf_widget(page, log_fn, frame=frame):
+                last_click = now
+                if frame_key is not None:
+                    last_frame_key = frame_key
                 page.wait_for_timeout(4000)
                 continue
-        page.wait_for_timeout(2000)
+        # widget 未出现才刷新等待出现；已出现只点不刷；刚点过有沉降窗
+        if now - last_refresh >= 12 and now - last_click >= 20 and not widget_present:
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=30000)
+            except Exception:
+                pass
+            last_refresh = now
+            log_fn("验证框未出现，刷新页面等待验证框出现…")
+            page.wait_for_timeout(3000)
+            continue
+        page.wait_for_timeout(1500)
     if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
         return True
-    if clicks == 0 and _click_turnstile_checkbox(page, log_fn):
-        page.wait_for_timeout(5000)
-        if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
-            return True
     if _solve_turnstile_with_yescaptcha(page, log_fn):
         page.wait_for_timeout(5000)
         if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
@@ -1446,6 +1689,7 @@ def authorize_site(
         onboarding_rounds = 0
         turnstile_clicks = 0
         while time.time() < deadline:
+            browser.live_shot()
             page = browser.active_page()
             if page.is_closed():
                 time.sleep(1)

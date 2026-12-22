@@ -314,7 +314,7 @@ def test_onboarding_detection_and_turnstile_point():
     assert is_onboarding_page("https://elevenlabs.io/onboarding", "")
     assert is_onboarding_page("https://higgsfield.ai/", "Welcome to Higgsfield, tell us how will you use it")
     assert not is_onboarding_page("https://elevenlabs.io/app/speech-synthesis", "Text to Speech Generate")
-    assert _turnstile_checkbox_point({"x": 100, "y": 50, "height": 65}) == (128, 82.5)
+    assert _turnstile_checkbox_point({"x": 100, "y": 50, "height": 65}) == (128, 78)
 
 
 def test_parse_firebase_auth_entry():
@@ -340,3 +340,41 @@ def test_parse_firebase_auth_entry():
     assert parse_firebase_auth_entry("other:key", raw) == {}
     assert parse_firebase_auth_entry("firebase:authUser:k:[DEFAULT]", "not-json") == {}
     assert parse_firebase_auth_entry("firebase:authUser:k:[DEFAULT]", "{}") == {}
+
+
+def test_identify_challenge_frames_vid2api_style():
+    from core.google_profile import identify_challenge_frames, is_cf_blocked
+    wrapper = {"src": "https://higgsfield.ai/cdn-cgi/challenge-platform/h/b/turnstile/x",
+               "x": 0, "y": 0, "width": 1280, "height": 800}
+    nested = {"src": "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rcv14/0x4AAAAAAA?sitekey=0x4AAAAAAA",
+              "x": 490, "y": 300, "width": 300, "height": 65, "nested": True}
+    # 内嵌帧优先于 wrapper，坐标是绝对坐标
+    found = identify_challenge_frames([wrapper, nested])
+    assert found["kind"] == "turnstile" and found["frame"] is nested
+    assert found["sitekey"] == "0x4AAAAAAA"
+    # 只有 wrapper 时兜底 wrapper
+    assert identify_challenge_frames([wrapper])["frame"] is wrapper
+    # hCaptcha checkbox 帧
+    hc = {"src": "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox-invisible",
+          "x": 10, "y": 10, "width": 300, "height": 65}
+    assert identify_challenge_frames([hc])["kind"] == "hcaptcha"
+    assert identify_challenge_frames([]) is None
+    assert identify_challenge_frames([], "0xKEY")["sitekey"] == "0xKEY"
+    assert is_cf_blocked("...incompatible browser extension or network configuration...")
+    assert is_cf_blocked("blocked the security verification process")
+    assert not is_cf_blocked("Verify you are human")
+
+
+def test_human_click_path_curve():
+    from core.google_profile import human_click_path
+    steps = 12
+    pts = human_click_path(0, 0, 300, 200, steps=steps, bend=20,
+                           jitters=[(0.0, 0.0)] * steps)
+    assert len(pts) == steps
+    assert pts[-1] == (300, 200)  # 终点精确落在目标
+    # 中段弯曲：x 偏离直线插值
+    mid = pts[steps // 2 - 1]
+    assert mid[0] > 150
+    # 单调推进（ease）
+    xs = [p[0] for p in pts]
+    assert xs == sorted(xs)

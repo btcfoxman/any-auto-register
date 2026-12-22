@@ -1162,6 +1162,47 @@ function ActionParamsModal({
     </div>
   )
 }
+// ── 实时查看浏览器（Google 授权自动执行画面，约每 2 秒刷新） ──
+function LiveBrowserModal({ acc, onClose }: { acc: any; onClose: () => void }) {
+  const [src, setSrc] = useState<string>('')
+  const [error, setError] = useState<string>('')
+  useEffect(() => {
+    let active = true
+    let objectUrl = ''
+    const load = async () => {
+      try {
+        const { blob } = await apiDownload(`/google-accounts/${acc.id}/live-screenshot`)
+        if (!active) return
+        const next = URL.createObjectURL(blob)
+        if (objectUrl) URL.revokeObjectURL(objectUrl)
+        objectUrl = next
+        setSrc(next)
+        setError('')
+      } catch {
+        if (active) setError('暂无实时截图（浏览器未运行或尚未截图），执行授权/登录后会自动出现')
+      }
+    }
+    load()
+    const timer = setInterval(load, 2000)
+    return () => { active = false; clearInterval(timer); if (objectUrl) URL.revokeObjectURL(objectUrl) }
+  }, [acc.id])
+  return createPortal(
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div className="max-h-full w-full max-w-4xl overflow-auto rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-4" onClick={e => e.stopPropagation()}>
+        <div className="mb-3 flex items-center justify-between">
+          <div className="text-sm font-medium text-[var(--text-primary)]">浏览器实时画面 · {acc.email}</div>
+          <button onClick={onClose} className="table-action-btn">关闭</button>
+        </div>
+        {src
+          ? <img src={src} alt="浏览器实时画面" className="w-full rounded-xl border border-[var(--border)]" />
+          : <div className="py-16 text-center text-sm text-[var(--text-muted)]">{error || '加载中…'}</div>}
+        <div className="mt-2 text-xs text-[var(--text-muted)]">约每 2 秒刷新一次；授权/登录/CF 处理期间持续更新。</div>
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
 // ── 行操作菜单 ─────────────────────────────────────────────
 function ActionMenu({
   acc,
@@ -1183,6 +1224,7 @@ function ActionMenu({
   const [actionTask, setActionTask] = useState<{ taskId: string; title: string } | null>(null)
   const [actionTaskStatus, setActionTaskStatus] = useState<string | null>(null)
   const [pendingAction, setPendingAction] = useState<{ action: any; params: Record<string, string> } | null>(null)
+  const [liveOpen, setLiveOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0, maxHeight: 320 })
   const menuRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -1375,6 +1417,10 @@ function ActionMenu({
             runAction(action, params)
           }}
         />
+      )}
+      {liveOpen && <LiveBrowserModal acc={acc} onClose={() => setLiveOpen(false)} />}
+      {acc.platform === 'google' && (
+        <button onClick={() => setLiveOpen(true)} className="table-action-btn">查看浏览器</button>
       )}
       <button onClick={onDetail} className="table-action-btn">详情</button>
       {actions.length > 0 && (
