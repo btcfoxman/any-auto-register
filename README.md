@@ -102,7 +102,7 @@ Python 3.11+ / Node.js 18+,详见 [本地开发](#快速开始)。
 ### Google 授权邮箱（tkvip 取号 + 持久 profile）
 
 从 tkhao.vip 按商品 `3283` / 规格 `4765` 下单获取已授权 Gmail 账号（卡密格式仅 `账号|密码` 两段，与 vid2api 旧商品的 `账号----密码----链接` 不同），
-入库后自动在该账号专属的持久浏览器 profile（默认 `data/google_profiles/<hash>/`，Docker 下随 `data/` 卷保留）里登录 Google；
+入库后自动在该账号专属的持久浏览器 profile（默认 `data/google_profiles/<hash>/`，Docker 下随 `data/` 卷保留）里登录 Google；浏览器为 CDP 直连系统 Chromium（vid2api 同款，不用 Playwright 驱动），headed 跑在每 profile 独立 Xvfb/VNC 桌面上可实时查看；
 登录中出现的开通两步验证 / 添加恢复邮箱等提示自动跳过，真正的两步验证挑战以 `two_factor_required` 上报。
 后台保活服务周期性用同一 profile 打开 myaccount/Gmail 刷新会话（默认 6 小时，失效自动重登），
 并可通过账号动作或 API 用该 profile 授权登录站点（如 freebeat.ai，成功后 Freebeat 账号自动入库并走现有保活同步）。
