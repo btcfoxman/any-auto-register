@@ -398,3 +398,26 @@ def test_human_click_path_curve():
     # 单调推进（ease）
     xs = [p[0] for p in pts]
     assert xs == sorted(xs)
+
+
+def test_auth_callback_and_onboarding_next_matching():
+    from core.google_profile import is_auth_callback_url, onboarding_next_matches
+    assert is_auth_callback_url("https://higgsfield.ai/auth/sso-callback?code=x")
+    assert is_auth_callback_url("https://elevenlabs.io/oauth/callback")
+    assert not is_auth_callback_url("https://higgsfield.ai/create/image")
+    assert not is_auth_callback_url("https://elevenlabs.io/app/onboarding")
+    assert onboarding_next_matches("Continue") == "Continue"
+    assert onboarding_next_matches("Continue\n→") == "Continue"
+    assert onboarding_next_matches("  Continue  ") == "Continue"
+    assert onboarding_next_matches("Skip for now") == "Skip for now"
+    assert onboarding_next_matches("ElevenCreative") == ""
+    assert onboarding_next_matches("") == ""
+
+
+def test_profile_never_deleted_and_higgsfield_platform_registered():
+    import pathlib
+    src = pathlib.Path("core/google_profile.py").read_text()
+    assert "rmtree" not in src and "shutil.rm" not in src
+    from core.registry import load_all, list_platforms
+    load_all()
+    assert "higgsfield" in [p["name"] for p in list_platforms()]

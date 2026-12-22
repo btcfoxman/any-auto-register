@@ -212,7 +212,7 @@ class GoogleAccountsService:
         self._save_overview(account_id, {"google_proxy_url": new_proxy})
         # 下游站点账号同步换 IP，保持与 Google 账号同出口
         synced = []
-        for platform in ("freebeat", "elevenlabs"):
+        for platform in ("freebeat", "elevenlabs", "higgsfield"):
             downstream = self._find(model.email, platform=platform)
             if downstream and downstream.id:
                 self._save_overview(int(downstream.id), {
@@ -432,6 +432,16 @@ class GoogleAccountsService:
             result["freebeat_account"] = self._upsert_freebeat_account(model.email, result, proxy_url=config.proxy, log_fn=log_fn)
         if result.get("ok") and result["site"] == "elevenlabs":
             result["elevenlabs_account"] = self._upsert_elevenlabs_account(model.email, result, proxy_url=config.proxy, log_fn=log_fn)
+        # Higgsfield：成功、引导未完成或 CF 待处理但已拿到 cookie 时都入库
+        # 并保留 profile 会话，后续换 IP/重试可续上，不丢已登录状态。
+        if result["site"] == "higgsfield" and (
+            result.get("ok") or result.get("cookie_header") or result.get("cookies")
+        ):
+            try:
+                result["higgsfield_account"] = self._upsert_higgsfield_account(
+                    model.email, result, proxy_url=config.proxy, log_fn=log_fn)
+            except Exception as exc:
+                log_fn(f"Higgsfield 账号入库失败（profile 会话已保留）: {exc}")
         # cookie/token 已入库，不回传明文到 API 响应
         result.pop("cookies", None)
         result.pop("cookie_header", None)
@@ -543,3 +553,39 @@ class GoogleAccountsService:
             account_id = int(account["id"])
         log_fn(f"ElevenLabs 账号已入库: {email}（Firebase token {'有' if token else '无'}）")
         return {"id": account_id, "email": email, "firebase_token_present": bool(token)}
+
+
+    def _upsert_higgsfield_account(
+        self, email: str, auth_result: dict[str, Any], *, proxy_url: str = "", log_fn: Callable[[str], None]
+    ) -> dict[str, Any]:
+        """Higgsfield 授权后入库 platform="higgsfield"（含 CF 待处理但已有
+        cookie 的情况），profile 会话保留在 Google profile 目录。"""
+        state = str(auth_result.get("state") or "")
+        overview: dict[str, Any] = {
+            "source": "google_oauth",
+            "google_email": email,
+            "cookies": str(auth_result.get("cookie_header") or ""),
+            "cookie_header": str(auth_result.get("cookie_header") or ""),
+            "higgsfield_cookies": auth_result.get("cookies") or [],
+            "user_agent": str(auth_result.get("user_agent") or ""),
+            "authorized_at": utcnow_iso(),
+            "site_state": state,
+            **({"proxy_url": proxy_url, "google_proxy_url": proxy_url} if proxy_url else {}),
+            "valid": bool(auth_result.get("ok")),
+            "checked_at": utcnow_iso(),
+        }
+        existing = self._find(email, platform="higgsfield")
+        if existing and existing.id:
+            self.accounts.update_account(
+                int(existing.id), AccountUpdateCommand(overview=overview))
+            account_id = int(existing.id)
+        else:
+            account = self.accounts.create_account(
+                AccountCreateCommand(
+                    platform="higgsfield", email=email, password="",
+                    lifecycle_status="registered", overview=overview,
+                )
+            )
+            account_id = int(account["id"])
+        log_fn(f"Higgsfield 账号已入库: {email}（状态 {state}，profile 会话已保留）")
+        return {"id": account_id, "email": email, "state": state}

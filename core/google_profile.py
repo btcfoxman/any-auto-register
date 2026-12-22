@@ -1362,7 +1362,7 @@ def _solve_turnstile_with_yescaptcha(page, log_fn) -> bool:
 
 
 
-def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfig, log_fn) -> bool:
+def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfig, log_fn, *, embedded: bool = False) -> bool:
     """CF 处理（vid2api cf_gate 节奏移植）：预算 300s；
     widget 未出现时每 12s 刷新等待出现；已出现只点击不刷新；
     点击冷却 15s、新帧出现立即点；blocked 页刷新重试 60s 后
@@ -1387,8 +1387,14 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
             title = page.title()
         except Exception:
             pass
-        if not is_cloudflare_challenge(page.url or "", title, text):
+        text_cf = is_cloudflare_challenge(page.url or "", title, text)
+        if not text_cf and not embedded:
             return True
+        if embedded and not text_cf:
+            # 内嵌验证（sso-callback 页）：widget 消失即通过
+            snap0 = _challenge_snapshot(page)
+            if not identify_challenge_frames(snap0.get("iframes") or [], snap0.get("turnstileKey") or ""):
+                return True
         now = time.time()
         if is_cf_blocked(f"{title}\n{text}"):
             if blocked_since is None:
@@ -1439,7 +1445,7 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
             page.wait_for_timeout(3000)
             continue
         page.wait_for_timeout(1500)
-    if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
+    if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)) and not embedded:
         return True
     if _solve_turnstile_with_yescaptcha(page, log_fn):
         page.wait_for_timeout(5000)
@@ -1570,6 +1576,89 @@ def is_onboarding_page(url: str, text: str) -> bool:
     return any(marker in lowered for marker in _ONBOARDING_MARKERS)
 
 
+def is_auth_callback_url(url: str) -> bool:
+    """站点 SSO/OAuth 回调页（如 higgsfield /auth/sso-callback?code=）：
+    登录尚未完成（常还要过 CF 再跳转功能页），绝不能误判授权成功。"""
+    path = urlparse(str(url or "")).path.lower()
+    return any(part in path for part in (
+        "sso-callback", "/oauth/callback", "/auth/callback", "/callback",
+    ))
+
+
+def onboarding_next_matches(label: str, texts: tuple[str, ...] = _ONBOARDING_NEXT_TEXTS) -> str:
+    """引导下一步按钮文本匹配（纯函数）：归一化空白后精确/前缀匹配，
+    容忍图标与多行（"Continue\n→"、"Continue "）。返回命中的标准文本。"""
+    normalized = " ".join(str(label or "").split()).strip(" →›»·|")
+    if not normalized or len(normalized) > 40:
+        return ""
+    for text in sorted(texts, key=len, reverse=True):
+        if normalized.lower() == text.lower() or normalized.lower().startswith(text.lower() + " "):
+            return text
+    return ""
+
+
+def _onboarding_next_state(page) -> dict:
+    """扫描引导页下一步按钮：{found, disabled, text, label, x, y}。"""
+    try:
+        candidates = page.evaluate(
+            """() => {
+              const out = [];
+              for (const el of document.querySelectorAll('button,[role="button"],a,input[type="submit"]')) {
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const label = ((el.innerText || el.value || el.getAttribute('aria-label') || '')
+                  .trim().replace(/\s+/g, ' '));
+                if (!label || label.length > 60) continue;
+                out.push({label, disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+                          x: r.left + r.width / 2, y: r.top + r.height / 2});
+              }
+              return out;
+            }"""
+        ) or []
+    except Exception:
+        candidates = []
+    for cand in candidates:
+        matched = onboarding_next_matches(str(cand.get("label") or ""))
+        if matched:
+            return {"found": True, "disabled": bool(cand.get("disabled")),
+                    "text": matched, "label": cand.get("label"),
+                    "x": cand.get("x"), "y": cand.get("y")}
+    return {"found": False, "disabled": False, "text": "", "label": "", "x": None, "y": None}
+
+
+def _click_onboarding_next(page, log_fn) -> str:
+    """选完选项后点 Continue：滚动到底、等按钮启用、多定位 + 坐标兜底。"""
+    try:
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    except Exception:
+        pass
+    state = _onboarding_next_state(page)
+    waited = 0
+    while state["found"] and state["disabled"] and waited < 5000:
+        page.wait_for_timeout(500)
+        waited += 500
+        state = _onboarding_next_state(page)
+    log_fn(
+        f"注册引导 Continue 状态: found={state['found']} disabled={state['disabled']} "
+        f"label={state['label']!r}"
+    )
+    if not state["found"] or state["disabled"]:
+        return ""
+    text = state["text"]
+    clicked = (
+        _click_button_text(page, (text,))
+        or _click_text(page, (text,))
+        or _click_exact_text(page, (text,))
+    )
+    if clicked:
+        return clicked
+    if state.get("x") is not None and state.get("y") is not None:
+        human_click(page, float(state["x"]), float(state["y"]))
+        page.wait_for_timeout(1200)
+        return text
+    return ""
+
+
 def _onboarding_options(page) -> list[str]:
     """引导页可见可点项文本（选项卡片常是 div/label，不是 button）。"""
     try:
@@ -1602,8 +1691,7 @@ def _handle_onboarding(page, log_fn) -> str:
         if o.lower() not in nav
         and not any(marker in o.lower() for marker in _ONBOARDING_AVOID_MARKERS)
     ]
-    if choices:
-        log_fn(f"注册引导选项: {' | '.join(choices[:10])}")
+    log_fn(f"注册引导选项: {' | '.join(choices[:10]) if choices else '(无)'}")
     clicked = _click_exact_text(page, _ONBOARDING_PERSONAL_CHOICES) or _click_text(page, _ONBOARDING_PERSONAL_CHOICES)
     if not clicked and choices:
         # 个人关键词没命中：点第一个选项卡片（多为单选必选，不选 Continue 不推进）
@@ -1623,7 +1711,7 @@ def _handle_onboarding(page, log_fn) -> str:
         nxt = _click_button_text(page, ("Skip", "Skip for now", "Not now", "Maybe later", "跳过")) \
             or _click_exact_text(page, ("Skip", "Skip for now", "Not now", "Maybe later", "跳过"))
     if not nxt:
-        nxt = _click_button_text(page, _ONBOARDING_NEXT_TEXTS) or _click_exact_text(page, _ONBOARDING_NEXT_TEXTS)
+        nxt = _click_onboarding_next(page, log_fn)
     if nxt:
         log_fn(f"注册引导已点: {nxt}")
         page.wait_for_timeout(1500)
@@ -1735,6 +1823,7 @@ def authorize_site(
         token_wait_since = 0.0
         onboarding_rounds = 0
         turnstile_clicks = 0
+        callback_since = 0.0
         while time.time() < deadline:
             page = browser.active_page()
             if page.is_closed():
@@ -1765,6 +1854,9 @@ def authorize_site(
                             "可配置 google_cf_hook 挂载已有过验证代码后重试"
                         ),
                         "screenshot": shot, "trace": trace,
+                        "cookies": browser.cookies(preset.cookie_domains),
+                        "cookie_header": browser.cookie_header(preset.cookie_domains),
+                        "final_url": current_url,
                     }
                 continue
 
@@ -1840,21 +1932,90 @@ def authorize_site(
                     token = _token_from_web_storage(page, preset.token_cookie_names)
                 has_signin = any(t.lower() in text.lower() for t in ("sign in", "log in", "登录"))
                 # 内嵌 Turnstile（登录页小组件，非整页 CF）：点复选框通过
-                if turnstile_clicks < 3 and went_through_google is False and _click_turnstile_checkbox(page, log_fn):
+                if turnstile_clicks < 3 and _click_turnstile_checkbox(page, log_fn):
                     turnstile_clicks += 1
                     trace.append("turnstile_click")
                     last_progress = time.time()
                     _safe_wait(page, 3000)
                     continue
-                # 注册引导：选个人选项并继续，直到进入正常功能页再报成功
-                if went_through_google and onboarding_rounds < 12 and is_onboarding_page(current_url, text):
-                    onboarding_rounds += 1
-                    trace.append(f"onboarding:{onboarding_rounds}")
-                    if _handle_onboarding(page, log_fn):
+                # 注册引导：选个人选项后点 Continue，直到功能页。已有会话
+                # 直接落 /app/onboarding（未走 Google 跳转）同样要处理。
+                if is_onboarding_page(current_url, text) and (went_through_google or token or not has_signin):
+                    if onboarding_rounds < 20:
+                        onboarding_rounds += 1
+                        trace.append(f"onboarding:{onboarding_rounds}")
+                        if _handle_onboarding(page, log_fn):
+                            last_progress = time.time()
+                        else:
+                            _safe_wait(page, 1500)
+                        continue
+                    # 轮次用完仍在引导页：会话已建立，保留 profile 与账号，
+                    # 明确报 onboarding_incomplete，不假装全部完成。
+                    firebase = _firebase_session_from_page(page)
+                    if firebase.get("access_token"):
+                        token = str(firebase["access_token"])
+                    _write_profile_meta(browser.profile_dir, {
+                        "email": email,
+                        f"site_{preset.name}_state": "onboarding_incomplete",
+                        f"site_{preset.name}_authorized_at": utcnow_iso(),
+                    })
+                    log_fn(f"{preset.name} 已授权但引导未完成，profile 会话已保留: {current_url}")
+                    return {
+                        "ok": True, "state": "onboarding_incomplete", "site": preset.name,
+                        "email": email,
+                        "message": f"{preset.name} 已授权登录，注册引导未完成（profile 会话已保留，可重试授权继续引导）",
+                        "token": token, "firebase": firebase,
+                        "cookies": cookies,
+                        "cookie_header": browser.cookie_header(preset.cookie_domains),
+                        "final_url": current_url, "trace": trace,
+                    }
+                # SSO 回调页（higgsfield /auth/sso-callback）：登录未完成，
+                # 先持续处理内嵌 CF，跳转功能页后才算成功；久滞回调页
+                # 按 challenge_required 返回，触发自动换代理重试。
+                if is_auth_callback_url(current_url):
+                    if not callback_since:
+                        callback_since = time.time()
+                        trace.append("auth_callback")
+                        log_fn(f"{preset.name} 已回 SSO 回调页，等待 CF 验证/跳转: {current_url[:90]}")
+                    snap = _challenge_snapshot(page)
+                    found = identify_challenge_frames(
+                        snap.get("iframes") or [], snap.get("turnstileKey") or "")
+                    if found:
+                        if not _handle_cloudflare(browser, config, log_fn, embedded=True):
+                            _write_profile_meta(browser.profile_dir, {
+                                "email": email,
+                                f"site_{preset.name}_state": "challenge_required",
+                                f"site_{preset.name}_checked_at": utcnow_iso(),
+                            })
+                            return {
+                                "ok": False, "state": "challenge_required",
+                                "site": preset.name, "email": email,
+                                "message": f"{preset.name} SSO 回调页 CF 验证未通过（profile 会话已保留）",
+                                "screenshot": browser.screenshot("callback-cloudflare"),
+                                "cookies": cookies,
+                                "cookie_header": browser.cookie_header(preset.cookie_domains),
+                                "final_url": current_url, "trace": trace,
+                            }
                         last_progress = time.time()
-                    else:
-                        _safe_wait(page, 1500)
+                        continue
+                    if time.time() - callback_since > 90:
+                        _write_profile_meta(browser.profile_dir, {
+                            "email": email,
+                            f"site_{preset.name}_state": "challenge_required",
+                            f"site_{preset.name}_checked_at": utcnow_iso(),
+                        })
+                        return {
+                            "ok": False, "state": "challenge_required",
+                            "site": preset.name, "email": email,
+                            "message": f"{preset.name} 停在 SSO 回调页未完成验证/跳转（profile 会话已保留）",
+                            "screenshot": browser.screenshot("callback-stall"),
+                            "cookies": cookies,
+                            "cookie_header": browser.cookie_header(preset.cookie_domains),
+                            "final_url": current_url, "trace": trace,
+                        }
+                    _safe_wait(page, 1500)
                     continue
+                callback_since = 0.0
                 # 回到站点但 token cookie 可能异步写入：先等最多 30 秒拿 token，
                 # 避免无 token 就报成功（下游同步 Freebeat2API 需要 access_token）。
                 if not token and went_through_google and not has_signin:
@@ -1879,7 +2040,7 @@ def authorize_site(
                         f"site_{preset.name}_state": "authorized",
                         f"site_{preset.name}_authorized_at": utcnow_iso(),
                     })
-                    still_onboarding = is_onboarding_page(current_url, text)
+                    still_onboarding = is_onboarding_page(current_url, text) and not is_auth_callback_url(current_url)
                     if still_onboarding:
                         log_fn(f"{preset.name} 已授权但仍停在注册引导页: {current_url}")
                     log_fn(f"{preset.name} 授权登录成功: {email}（token {'有' if token else '无，靠 cookie 会话'}）")

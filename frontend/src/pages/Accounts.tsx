@@ -2307,10 +2307,10 @@ export default function Accounts() {
         <table className="table-fixed w-full min-w-[900px] text-sm">
           <colgroup>
             <col className="w-10" />
-            <col className="w-[26%]" />
-            <col className="w-[11%]" />
             <col className="w-[23%]" />
-            <col className="w-[14%]" />
+            <col className="w-[11%]" />
+            <col className="w-[21%]" />
+            <col className="w-[19%]" />
             <col className="w-[7%]" />
             <col className="w-[11%]" />
             <col className="w-[11%]" />
