@@ -325,9 +325,14 @@ class GoogleAccountsService:
         })
         if result.get("ok") and result["site"] == "freebeat":
             result["freebeat_account"] = self._upsert_freebeat_account(model.email, result, proxy_url=config.proxy, log_fn=log_fn)
+        if result.get("ok") and result["site"] == "elevenlabs":
+            result["elevenlabs_account"] = self._upsert_elevenlabs_account(model.email, result, proxy_url=config.proxy, log_fn=log_fn)
         # cookie/token 已入库，不回传明文到 API 响应
         result.pop("cookies", None)
         result.pop("cookie_header", None)
+        firebase = result.pop("firebase", None) or {}
+        if firebase.get("access_token"):
+            result["firebase_token_present"] = True
         if result.get("token"):
             result["token_present"] = True
             result.pop("token", None)
@@ -386,3 +391,50 @@ class GoogleAccountsService:
             except Exception as exc:
                 log_fn(f"Freebeat 授权后保活同步失败（账号已入库）: {exc}")
         return {"id": account_id, "email": email, "keepalive_synced": synced}
+
+
+    def _upsert_elevenlabs_account(
+        self, email: str, auth_result: dict[str, Any], *, proxy_url: str = "", log_fn: Callable[[str], None]
+    ) -> dict[str, Any]:
+        """ElevenLabs 授权成功后入库 platform="elevenlabs"，账号列表可见、可同步 ele2api。"""
+        firebase = dict(auth_result.get("firebase") or {})
+        token = str(firebase.get("access_token") or auth_result.get("token") or "").strip()
+        overview: dict[str, Any] = {
+            "source": "google_oauth",
+            "google_email": email,
+            "cookies": str(auth_result.get("cookie_header") or ""),
+            "cookie_header": str(auth_result.get("cookie_header") or ""),
+            "elevenlabs_cookies": auth_result.get("cookies") or [],
+            "user_agent": str(auth_result.get("user_agent") or ""),
+            "authorized_at": utcnow_iso(),
+            # Google 账号的粘性代理随账号带到 elevenlabs，同步 ele2api 时一并下发
+            **({"proxy_url": proxy_url, "google_proxy_url": proxy_url} if proxy_url else {}),
+            "valid": True,
+            "checked_at": utcnow_iso(),
+        }
+        if token:
+            overview.update({"access_token": token, "accessToken": token})
+        if firebase.get("refresh_token"):
+            overview["refresh_token"] = str(firebase["refresh_token"])
+        if firebase.get("token_expires_at"):
+            overview["token_expires_at"] = int(firebase["token_expires_at"])
+        if firebase.get("firebase_api_key"):
+            overview["firebase_api_key"] = str(firebase["firebase_api_key"])
+        existing = self._find(email, platform="elevenlabs")
+        if existing and existing.id:
+            self.accounts.update_account(
+                int(existing.id),
+                AccountUpdateCommand(overview=overview, primary_token=token or None),
+            )
+            account_id = int(existing.id)
+        else:
+            account = self.accounts.create_account(
+                AccountCreateCommand(
+                    platform="elevenlabs", email=email, password="",
+                    lifecycle_status="registered", overview=overview,
+                    primary_token=token or None,
+                )
+            )
+            account_id = int(account["id"])
+        log_fn(f"ElevenLabs 账号已入库: {email}（Firebase token {'有' if token else '无'}）")
+        return {"id": account_id, "email": email, "firebase_token_present": bool(token)}

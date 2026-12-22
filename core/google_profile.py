@@ -1102,6 +1102,60 @@ def _token_from_web_storage(page, names: tuple[str, ...]) -> str:
         return ""
 
 
+def parse_firebase_auth_entry(key: str, raw: str) -> dict[str, Any]:
+    """解析 localStorage 的 firebase:authUser:<apiKey>:[DEFAULT] 条目。
+
+    返回 {access_token, refresh_token, token_expires_at(Unix 秒), firebase_api_key}；
+    解析不出 access_token 时返回 {}。
+    """
+    match = re.match(r"^firebase:authUser:([^:]+):", str(key or ""))
+    if not match:
+        return {}
+    try:
+        data = json.loads(raw or "")
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    manager = data.get("stsTokenManager") if isinstance(data.get("stsTokenManager"), dict) else {}
+    access_token = str(manager.get("accessToken") or "").strip()
+    if not access_token:
+        return {}
+    expires_ms = manager.get("expirationTime")
+    try:
+        token_expires_at = int(float(expires_ms) / 1000) if expires_ms else 0
+    except (TypeError, ValueError):
+        token_expires_at = 0
+    return {
+        "access_token": access_token,
+        "refresh_token": str(manager.get("refreshToken") or "").strip(),
+        "token_expires_at": token_expires_at,
+        "firebase_api_key": match.group(1),
+    }
+
+
+def _firebase_session_from_page(page) -> dict[str, Any]:
+    """从 localStorage 提取 Firebase Auth 会话（ElevenLabs 等站点）。"""
+    try:
+        entries = page.evaluate(
+            """() => {
+              const out = {};
+              for (let i = 0; i < window.localStorage.length; i++) {
+                const k = window.localStorage.key(i) || '';
+                if (k.startsWith('firebase:authUser:')) out[k] = window.localStorage.getItem(k) || '';
+              }
+              return out;
+            }"""
+        ) or {}
+    except Exception:
+        return {}
+    for key, raw in entries.items():
+        parsed = parse_firebase_auth_entry(str(key), str(raw))
+        if parsed:
+            return parsed
+    return {}
+
+
 # 注册引导：优先选个人/个人创作者类选项，再继续/跳过，直到功能页
 _ONBOARDING_MARKERS = (
     "onboarding", "welcome to", "tell us", "how will you use", "what best describes",
@@ -1109,9 +1163,16 @@ _ONBOARDING_MARKERS = (
     "欢迎", "告诉我们", "你将如何使用", "完善资料",
 )
 _ONBOARDING_PERSONAL_CHOICES = (
+    # ElevenLabs 引导正确选择（ele2api 实测）：ElevenCreative、creator/video、Image & Video
+    "ElevenCreative", "Image & Video", "Image and Video", "Video", "Creator",
     "Personal", "For personal use", "Personal use", "Individual", "Just me", "Myself",
-    "Creator", "Content creator", "Hobby", "Hobbyist", "Just exploring", "Exploring",
+    "Content creator", "Hobby", "Hobbyist", "Just exploring", "Exploring",
     "Freelancer", "Student", "个人", "个人使用", "创作者", "爱好", "随便看看",
+)
+# 付费计划/营销类选项绝不选（跳过付费、不勾营销）
+_ONBOARDING_AVOID_MARKERS = (
+    "upgrade", "subscribe", "paid", "premium", "pro plan", "business", "enterprise",
+    "marketing", "newsletter", "promotional", "付费", "订阅", "营销",
 )
 _ONBOARDING_NEXT_TEXTS = (
     "Continue", "Next", "Get started", "Start creating", "Finish", "Done",
@@ -1154,7 +1215,11 @@ def _handle_onboarding(page, log_fn) -> str:
     """引导页：先选个人类选项（无则选第一个非导航选项），再点继续/跳过。"""
     options = _onboarding_options(page)
     nav = {t.lower() for t in _ONBOARDING_NEXT_TEXTS} | {"back", "返回", "sign in", "log in"}
-    choices = [o for o in options if o.lower() not in nav]
+    choices = [
+        o for o in options
+        if o.lower() not in nav
+        and not any(marker in o.lower() for marker in _ONBOARDING_AVOID_MARKERS)
+    ]
     if choices:
         log_fn(f"注册引导选项: {' | '.join(choices[:10])}")
     clicked = _click_exact_text(page, _ONBOARDING_PERSONAL_CHOICES) or _click_text(page, _ONBOARDING_PERSONAL_CHOICES)
@@ -1167,7 +1232,16 @@ def _handle_onboarding(page, log_fn) -> str:
     if clicked:
         log_fn(f"注册引导已选: {clicked}")
         page.wait_for_timeout(800)
-    nxt = _click_button_text(page, _ONBOARDING_NEXT_TEXTS) or _click_exact_text(page, _ONBOARDING_NEXT_TEXTS)
+    # 页面含付费/营销选项时先 Skip/Not now，避免 Continue 进入付费流程
+    has_avoid = any(
+        any(marker in o.lower() for marker in _ONBOARDING_AVOID_MARKERS) for o in options
+    )
+    nxt = ""
+    if has_avoid:
+        nxt = _click_button_text(page, ("Skip", "Skip for now", "Not now", "Maybe later", "跳过")) \
+            or _click_exact_text(page, ("Skip", "Skip for now", "Not now", "Maybe later", "跳过"))
+    if not nxt:
+        nxt = _click_button_text(page, _ONBOARDING_NEXT_TEXTS) or _click_exact_text(page, _ONBOARDING_NEXT_TEXTS)
     if nxt:
         log_fn(f"注册引导已点: {nxt}")
         page.wait_for_timeout(1500)
@@ -1416,6 +1490,13 @@ def authorize_site(
                         _safe_wait(page, 1500)
                         continue
                 if token or (went_through_google and not has_signin):
+                    firebase = _firebase_session_from_page(page)
+                    if firebase.get("access_token"):
+                        token = firebase["access_token"]
+                    try:
+                        user_agent = str(page.evaluate("() => navigator.userAgent") or "")
+                    except Exception:
+                        user_agent = ""
                     cookie_header = browser.cookie_header(preset.cookie_domains)
                     _write_profile_meta(browser.profile_dir, {
                         "email": email,
@@ -1430,6 +1511,8 @@ def authorize_site(
                         "ok": True, "state": "authorized", "site": preset.name, "email": email,
                         "message": f"{preset.name} 已通过 Google 授权登录" + ("（仍停在注册引导页）" if still_onboarding else ""),
                         "token": token,
+                        "firebase": firebase,
+                        "user_agent": user_agent,
                         "cookies": cookies,
                         "cookie_header": cookie_header,
                         "final_url": current_url,

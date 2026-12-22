@@ -288,3 +288,28 @@ def test_onboarding_detection_and_turnstile_point():
     assert is_onboarding_page("https://higgsfield.ai/", "Welcome to Higgsfield, tell us how will you use it")
     assert not is_onboarding_page("https://elevenlabs.io/app/speech-synthesis", "Text to Speech Generate")
     assert _turnstile_checkbox_point({"x": 100, "y": 50, "height": 65}) == (128, 82.5)
+
+
+def test_parse_firebase_auth_entry():
+    import json as _json
+
+    from core.google_profile import parse_firebase_auth_entry
+
+    raw = _json.dumps({
+        "uid": "fake-uid",
+        "stsTokenManager": {
+            "accessToken": "fake-access",
+            "refreshToken": "fake-refresh",
+            "expirationTime": 1893456000000,
+        },
+    })
+    parsed = parse_firebase_auth_entry("firebase:authUser:fake-api-key:[DEFAULT]", raw)
+    assert parsed == {
+        "access_token": "fake-access",
+        "refresh_token": "fake-refresh",
+        "token_expires_at": 1893456000,
+        "firebase_api_key": "fake-api-key",
+    }
+    assert parse_firebase_auth_entry("other:key", raw) == {}
+    assert parse_firebase_auth_entry("firebase:authUser:k:[DEFAULT]", "not-json") == {}
+    assert parse_firebase_auth_entry("firebase:authUser:k:[DEFAULT]", "{}") == {}

@@ -276,6 +276,13 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
       items: [
         { key: 'elevenlabs_site_url', label: '站点地址(留空默认)', placeholder: 'https://elevenlabs.io/' },
       ],
+    }, {
+      section: 'ele2api 同步',
+      desc: '将 ElevenLabs 账号的 Firebase 会话同步到 ele2api（账号页 ElevenLabs 账号动作「同步到 ele2api」），代理随账号一并下发。',
+      items: [
+        { key: 'ele2api_url', label: '接口地址', placeholder: 'http://127.0.0.1:8792' },
+        { key: 'ele2api_api_key', label: 'Admin Token', placeholder: 'ELE_ADMIN_TOKEN', secret: true },
+      ],
     }],
   },
   {
