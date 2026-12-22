@@ -420,4 +420,5 @@ def test_profile_never_deleted_and_higgsfield_platform_registered():
     assert "rmtree" not in src and "shutil.rm" not in src
     from core.registry import load_all, list_platforms
     load_all()
-    assert "higgsfield" in [p["name"] for p in list_platforms()]
+    assert "higg" in [p["name"] for p in list_platforms()]
+    assert "higgsfield" not in [p["name"] for p in list_platforms()]  # 不与已有 higg 菜单重复

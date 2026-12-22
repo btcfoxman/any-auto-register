@@ -1533,7 +1533,7 @@ _ONBOARDING_AVOID_MARKERS = (
     "marketing", "newsletter", "promotional", "付费", "订阅", "营销",
 )
 _ONBOARDING_NEXT_TEXTS = (
-    "Continue", "Next", "Get started", "Start creating", "Finish", "Done",
+    "Continue", "Next", "Submit", "Get started", "Start creating", "Finish", "Done",
     "Skip", "Skip for now", "Maybe later", "继续", "下一步", "开始", "完成", "跳过",
 )
 

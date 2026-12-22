@@ -212,7 +212,7 @@ class GoogleAccountsService:
         self._save_overview(account_id, {"google_proxy_url": new_proxy})
         # 下游站点账号同步换 IP，保持与 Google 账号同出口
         synced = []
-        for platform in ("freebeat", "elevenlabs", "higgsfield"):
+        for platform in ("freebeat", "elevenlabs", "higg"):
             downstream = self._find(model.email, platform=platform)
             if downstream and downstream.id:
                 self._save_overview(int(downstream.id), {
@@ -558,7 +558,7 @@ class GoogleAccountsService:
     def _upsert_higgsfield_account(
         self, email: str, auth_result: dict[str, Any], *, proxy_url: str = "", log_fn: Callable[[str], None]
     ) -> dict[str, Any]:
-        """Higgsfield 授权后入库 platform="higgsfield"（含 CF 待处理但已有
+        """Higgsfield 授权后入库 platform="higg"（项目已有 Higgsfield 平台，避免菜单重复）（含 CF 待处理但已有
         cookie 的情况），profile 会话保留在 Google profile 目录。"""
         state = str(auth_result.get("state") or "")
         overview: dict[str, Any] = {
@@ -574,7 +574,7 @@ class GoogleAccountsService:
             "valid": bool(auth_result.get("ok")),
             "checked_at": utcnow_iso(),
         }
-        existing = self._find(email, platform="higgsfield")
+        existing = self._find(email, platform="higg")
         if existing and existing.id:
             self.accounts.update_account(
                 int(existing.id), AccountUpdateCommand(overview=overview))
@@ -582,7 +582,7 @@ class GoogleAccountsService:
         else:
             account = self.accounts.create_account(
                 AccountCreateCommand(
-                    platform="higgsfield", email=email, password="",
+                    platform="higg", email=email, password="",
                     lifecycle_status="registered", overview=overview,
                 )
             )
