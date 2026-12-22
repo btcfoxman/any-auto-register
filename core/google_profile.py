@@ -1183,6 +1183,17 @@ def _select_google_account(browser: GoogleProfileBrowser, email: str, log_fn) ->
     return False
 
 
+def _safe_wait(page, ms: int) -> bool:
+    """页面可能已被站点关闭（弹窗流程）：等待失败不抛错，返回 False 让主循环换页。"""
+    try:
+        if page.is_closed():
+            return False
+        page.wait_for_timeout(ms)
+        return True
+    except Exception:
+        return False
+
+
 def authorize_site(
     email: str,
     password: str,
@@ -1251,6 +1262,9 @@ def authorize_site(
         turnstile_clicks = 0
         while time.time() < deadline:
             page = browser.active_page()
+            if page.is_closed():
+                time.sleep(1)
+                continue
             current_url = page.url or ""
             text = _page_text(page)
             title = ""
@@ -1324,7 +1338,7 @@ def authorize_site(
                     trace.append("google_account_selected")
                     last_progress = time.time()
                     continue
-                page.wait_for_timeout(1200)
+                _safe_wait(page, 1200)
                 continue
 
             if on_site:
@@ -1346,7 +1360,7 @@ def authorize_site(
                     turnstile_clicks += 1
                     trace.append("turnstile_click")
                     last_progress = time.time()
-                    page.wait_for_timeout(3000)
+                    _safe_wait(page, 3000)
                     continue
                 # 注册引导：选个人选项并继续，直到进入正常功能页再报成功
                 if went_through_google and onboarding_rounds < 12 and is_onboarding_page(current_url, text):
@@ -1355,7 +1369,7 @@ def authorize_site(
                     if _handle_onboarding(page, log_fn):
                         last_progress = time.time()
                     else:
-                        page.wait_for_timeout(1500)
+                        _safe_wait(page, 1500)
                     continue
                 # 回到站点但 token cookie 可能异步写入：先等最多 30 秒拿 token，
                 # 避免无 token 就报成功（下游同步 Freebeat2API 需要 access_token）。
@@ -1365,7 +1379,7 @@ def authorize_site(
                         trace.append("wait_token")
                         log_fn(f"{preset.name} 已回站点，等待 token 写入…")
                     if time.time() - token_wait_since < 30:
-                        page.wait_for_timeout(1500)
+                        _safe_wait(page, 1500)
                         continue
                 if token or (went_through_google and not has_signin):
                     cookie_header = browser.cookie_header(preset.cookie_domains)
@@ -1408,7 +1422,7 @@ def authorize_site(
                         last_progress = time.time()
                         trace.append(f"google_button:{clicked}")
                         log_fn(f"{preset.name} 已点 Google 登录: {clicked}")
-                        page.wait_for_timeout(2000)
+                        _safe_wait(page, 2000)
                         continue
                     # 点了 Sign in 却没出现 Google 按钮（误点/弹窗未开）：重置重试
                     if clicked_signin and time.time() - signin_clicked_at > 12:
@@ -1423,7 +1437,7 @@ def authorize_site(
                     log_fn(f"{preset.name} 点 Google 后仍在登录页，重试")
                 if time.time() - last_progress > 75:
                     break
-                page.wait_for_timeout(1500)
+                _safe_wait(page, 1500)
                 continue
 
             # 未知域名（站点 auth 中转域等）：也尝试继续/同意/选账号，并受无进展超时约束
@@ -1442,7 +1456,7 @@ def authorize_site(
                 continue
             if time.time() - last_progress > 75:
                 break
-            page.wait_for_timeout(1200)
+            _safe_wait(page, 1200)
 
         shot = browser.screenshot("authorize-timeout")
         log_fn(f"{preset.name} 授权超时，最终页面: {last_host}，trace: {' > '.join(trace)}，截图: {shot}")
