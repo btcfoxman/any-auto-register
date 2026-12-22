@@ -159,6 +159,33 @@ def test_cloudflare_detection():
     assert not is_cloudflare_challenge("https://freebeat.ai/", "Freebeat", "Sign in")
 
 
+def test_yescaptcha_key_reads_provider_settings(monkeypatch):
+    """设置页验证服务填的 YesCaptcha key 在 provider 设置里，不在 configs 表。"""
+    import core.config_store as config_store_module
+    import infrastructure.provider_settings_repository as provider_repo_module
+    from core.google_profile import _yescaptcha_client_key
+
+    class FakeRepo:
+        def resolve_runtime_settings(self, provider_type, provider_key, overrides=None):
+            assert (provider_type, provider_key) == ("captcha", "yescaptcha_api")
+            return {"yescaptcha_key": " provider-key "}
+
+    class FakeConfigStore:
+        def get(self, key, default=""):
+            return "legacy-key"
+
+    monkeypatch.setattr(provider_repo_module, "ProviderSettingsRepository", FakeRepo)
+    monkeypatch.setattr(config_store_module, "config_store", FakeConfigStore())
+    assert _yescaptcha_client_key() == "provider-key"
+
+    class EmptyRepo:
+        def resolve_runtime_settings(self, provider_type, provider_key, overrides=None):
+            return {}
+
+    monkeypatch.setattr(provider_repo_module, "ProviderSettingsRepository", EmptyRepo)
+    assert _yescaptcha_client_key() == "legacy-key"
+
+
 def test_profile_dir_is_stable_and_opaque(tmp_path):
     config = GoogleProfileConfig(profile_root=str(tmp_path))
     first = profile_dir_for("User@Gmail.com", config)

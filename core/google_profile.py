@@ -1035,13 +1035,31 @@ def _click_turnstile_checkbox(page, log_fn) -> bool:
     return False
 
 
-def _solve_turnstile_with_yescaptcha(page, log_fn) -> bool:
-    """CF 点击/自愈失败时用项目 YesCaptcha 求解 Turnstile 并注入 token。"""
+def _yescaptcha_client_key() -> str:
+    """YesCaptcha Client Key：优先读验证服务 provider 设置（设置页填的那份），
+    再回退旧 configs 表。provider 设置不写入 configs 表，只读后者会永远读不到。"""
+    try:
+        from infrastructure.provider_settings_repository import ProviderSettingsRepository
+
+        merged = ProviderSettingsRepository().resolve_runtime_settings(
+            "captcha", "yescaptcha_api"
+        )
+        key = str(merged.get("yescaptcha_key", "") or "").strip()
+        if key:
+            return key
+    except Exception:
+        pass
     try:
         from core.config_store import config_store
-        key = str(config_store.get("yescaptcha_key", "") or "").strip()
+
+        return str(config_store.get("yescaptcha_key", "") or "").strip()
     except Exception:
-        key = ""
+        return ""
+
+
+def _solve_turnstile_with_yescaptcha(page, log_fn) -> bool:
+    """CF 点击/自愈失败时用项目 YesCaptcha 求解 Turnstile 并注入 token。"""
+    key = _yescaptcha_client_key()
     if not key:
         log_fn("CF 未通过且未配置 YesCaptcha Key，无法求解 Turnstile")
         return False
