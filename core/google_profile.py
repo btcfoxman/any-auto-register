@@ -945,6 +945,22 @@ SITE_PRESETS: dict[str, SitePreset] = {
         success_host="freebeat.ai",
         cookie_domains=("freebeat.ai", "freebeatfit.com"),
     ),
+    "elevenlabs": SitePreset(
+        name="elevenlabs",
+        url="https://elevenlabs.io/",
+        signin_texts=("Sign in", "Log in", "Login", "Get started", "Sign up", "登录", "注册"),
+        success_host="elevenlabs.io",
+        cookie_domains=("elevenlabs.io",),
+        token_cookie_names=("authToken", "accessToken", "access_token", "token", "session_token", "__session", "session"),
+    ),
+    "higgsfield": SitePreset(
+        name="higgsfield",
+        url="https://higgsfield.ai/",
+        signin_texts=("Sign in", "Log in", "Login", "Get started", "Sign up", "登录", "注册"),
+        success_host="higgsfield.ai",
+        cookie_domains=("higgsfield.ai",),
+        token_cookie_names=("authToken", "accessToken", "access_token", "token", "session_token", "__session", "session"),
+    ),
 }
 
 
@@ -975,16 +991,67 @@ def _load_cf_hook(spec: str) -> Callable[..., bool] | None:
     return hook
 
 
+def _turnstile_checkbox_point(rect: dict) -> tuple[float, float]:
+    """Turnstile 复选框在 iframe 左侧约 28px、垂直居中（vid2api 同款点法）。"""
+    return (float(rect["x"]) + 28, float(rect["y"]) + float(rect["height"]) / 2)
+
+
+def _click_turnstile_checkbox(page, log_fn) -> bool:
+    """找 Turnstile/CF iframe 并点击其复选框位置；点到返回 True。"""
+    try:
+        rects = page.evaluate(
+            """() => {
+              const out = [];
+              const scan = (doc, ox, oy) => {
+                for (const el of doc.querySelectorAll('iframe')) {
+                  const r = el.getBoundingClientRect();
+                  if (r.width <= 0 || r.height <= 0) continue;
+                  const src = el.src || '';
+                  if (/challenges\.cloudflare\.com|turnstile|cdn-cgi\/challenge/i.test(src)
+                      || (r.width >= 280 && r.width <= 340 && r.height >= 55 && r.height <= 90)) {
+                    out.push({x: ox + r.left, y: oy + r.top, width: r.width, height: r.height, src});
+                  }
+                  try { if (el.contentDocument) scan(el.contentDocument, ox + r.left, oy + r.top); } catch (e) {}
+                }
+              };
+              scan(document, 0, 0);
+              return out;
+            }"""
+        )
+    except Exception:
+        return False
+    for rect in rects or []:
+        try:
+            x, y = _turnstile_checkbox_point(rect)
+            page.mouse.click(x, y)
+            log_fn(f"已点击 Cloudflare Turnstile 复选框 ({int(x)},{int(y)})")
+            return True
+        except Exception:
+            continue
+    return False
+
+
 def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfig, log_fn) -> bool:
-    """CF 卡点：先等自愈，再调用户 hook；返回是否已离开验证页。"""
+    """CF 卡点：先等自愈，再点 Turnstile 复选框（vid2api 同款），最后调用户 hook。"""
     page = browser.active_page()
     deadline = time.time() + max(0, config.cf_wait_seconds)
+    clicks = 0
     while time.time() < deadline:
         if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
             return True
+        # 给自愈几秒后开始点复选框，最多点 3 次、间隔等待验证完成
+        if clicks < 3 and time.time() > deadline - max(0, config.cf_wait_seconds) + 5:
+            if _click_turnstile_checkbox(page, log_fn):
+                clicks += 1
+                page.wait_for_timeout(4000)
+                continue
         page.wait_for_timeout(2000)
     if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
         return True
+    if clicks == 0 and _click_turnstile_checkbox(page, log_fn):
+        page.wait_for_timeout(5000)
+        if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
+            return True
     hook = _load_cf_hook(config.cf_hook)
     if hook is not None:
         log_fn("命中 Cloudflare 验证，调用 google_cf_hook…")
@@ -1022,6 +1089,45 @@ def _token_from_web_storage(page, names: tuple[str, ...]) -> str:
         return str(value or "").strip()
     except Exception:
         return ""
+
+
+# 注册引导：优先选个人/个人创作者类选项，再继续/跳过，直到功能页
+_ONBOARDING_MARKERS = (
+    "onboarding", "welcome to", "tell us", "how will you use", "what best describes",
+    "what brings you", "get to know you", "set up your", "complete your profile",
+    "欢迎", "告诉我们", "你将如何使用", "完善资料",
+)
+_ONBOARDING_PERSONAL_CHOICES = (
+    "Personal", "For personal use", "Personal use", "Individual", "Just me", "Myself",
+    "Creator", "Content creator", "Hobby", "Hobbyist", "Just exploring", "Exploring",
+    "Freelancer", "Student", "个人", "个人使用", "创作者", "爱好", "随便看看",
+)
+_ONBOARDING_NEXT_TEXTS = (
+    "Continue", "Next", "Get started", "Start creating", "Finish", "Done",
+    "Skip", "Skip for now", "Maybe later", "继续", "下一步", "开始", "完成", "跳过",
+)
+
+
+def is_onboarding_page(url: str, text: str) -> bool:
+    lowered_url = str(url or "").lower()
+    if any(part in lowered_url for part in ("/onboarding", "/welcome", "/setup", "/get-started")):
+        return True
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in _ONBOARDING_MARKERS)
+
+
+def _handle_onboarding(page, log_fn) -> str:
+    """引导页：先点个人类选项，再点继续/跳过；返回点到的文本。"""
+    clicked = _click_exact_text(page, _ONBOARDING_PERSONAL_CHOICES) or _click_text(page, _ONBOARDING_PERSONAL_CHOICES)
+    if clicked:
+        log_fn(f"注册引导已选个人选项: {clicked}")
+        page.wait_for_timeout(800)
+    nxt = _click_button_text(page, _ONBOARDING_NEXT_TEXTS) or _click_exact_text(page, _ONBOARDING_NEXT_TEXTS)
+    if nxt:
+        log_fn(f"注册引导已点: {nxt}")
+        page.wait_for_timeout(1500)
+        return nxt
+    return clicked
 
 
 def is_account_chooser(url: str, text: str) -> bool:
@@ -1129,6 +1235,8 @@ def authorize_site(
         last_state = ""
         last_host = ""
         token_wait_since = 0.0
+        onboarding_rounds = 0
+        turnstile_clicks = 0
         while time.time() < deadline:
             page = browser.active_page()
             current_url = page.url or ""
@@ -1221,6 +1329,22 @@ def authorize_site(
                 if not token:
                     token = _token_from_web_storage(page, preset.token_cookie_names)
                 has_signin = any(t.lower() in text.lower() for t in ("sign in", "log in", "登录"))
+                # 内嵌 Turnstile（登录页小组件，非整页 CF）：点复选框通过
+                if turnstile_clicks < 3 and went_through_google is False and _click_turnstile_checkbox(page, log_fn):
+                    turnstile_clicks += 1
+                    trace.append("turnstile_click")
+                    last_progress = time.time()
+                    page.wait_for_timeout(3000)
+                    continue
+                # 注册引导：选个人选项并继续，直到进入正常功能页再报成功
+                if went_through_google and onboarding_rounds < 12 and is_onboarding_page(current_url, text):
+                    onboarding_rounds += 1
+                    trace.append(f"onboarding:{onboarding_rounds}")
+                    if _handle_onboarding(page, log_fn):
+                        last_progress = time.time()
+                    else:
+                        page.wait_for_timeout(1500)
+                    continue
                 # 回到站点但 token cookie 可能异步写入：先等最多 30 秒拿 token，
                 # 避免无 token 就报成功（下游同步 Freebeat2API 需要 access_token）。
                 if not token and went_through_google and not has_signin:

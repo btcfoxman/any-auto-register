@@ -128,6 +128,12 @@ class GooglePlatform(BasePlatform):
             {"id": "authorize_freebeat", "label": "授权登录 Freebeat", "params": [
                 {"key": "proxy_url", "label": "代理(可选)", "type": "text"},
             ]},
+            {"id": "authorize_elevenlabs", "label": "授权登录 ElevenLabs", "params": [
+                {"key": "proxy_url", "label": "代理(可选)", "type": "text"},
+            ]},
+            {"id": "authorize_higgsfield", "label": "授权登录 Higgsfield", "params": [
+                {"key": "proxy_url", "label": "代理(可选)", "type": "text"},
+            ]},
             {"id": "authorize_site", "label": "授权登录指定站点", "params": [
                 {"key": "site", "label": "站点预置名(如 freebeat)", "type": "text"},
                 {"key": "url", "label": "站点 URL(通用流程)", "type": "text"},
@@ -154,6 +160,13 @@ class GooglePlatform(BasePlatform):
         if action_id == "authorize_freebeat":
             result = service.authorize_account(
                 account_id, site="freebeat", overrides=overrides, log_fn=self.log
+            )
+            return {"ok": bool(result.get("ok")), "data": result,
+                    "error": "" if result.get("ok") else str(result.get("message") or "")}
+        if action_id in {"authorize_elevenlabs", "authorize_higgsfield"}:
+            result = service.authorize_account(
+                account_id, site=action_id.removeprefix("authorize_"),
+                overrides=overrides, log_fn=self.log,
             )
             return {"ok": bool(result.get("ok")), "data": result,
                     "error": "" if result.get("ok") else str(result.get("message") or "")}

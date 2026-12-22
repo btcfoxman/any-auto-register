@@ -177,7 +177,7 @@ def test_google_platform_registered_with_actions():
 
     action_ids = [a["id"] for a in GooglePlatform().get_platform_actions()]
     assert action_ids == [
-        "google_login", "keepalive_sync", "authorize_freebeat",
+        "google_login", "keepalive_sync", "authorize_freebeat", "authorize_elevenlabs", "authorize_higgsfield",
         "authorize_site", "stop_keepalive", "resume_keepalive",
     ]
 
@@ -274,3 +274,17 @@ def test_account_chooser_detection():
         "https://accounts.google.com/signin/oauth/consent",
         "a@gmail.com freebeat.ai wants access to your Google Account Continue Cancel",
     )
+
+
+def test_elevenlabs_higgsfield_presets():
+    from core.google_profile import SITE_PRESETS
+    assert SITE_PRESETS["elevenlabs"].success_host == "elevenlabs.io"
+    assert SITE_PRESETS["higgsfield"].success_host == "higgsfield.ai"
+
+
+def test_onboarding_detection_and_turnstile_point():
+    from core.google_profile import _turnstile_checkbox_point, is_onboarding_page
+    assert is_onboarding_page("https://elevenlabs.io/onboarding", "")
+    assert is_onboarding_page("https://higgsfield.ai/", "Welcome to Higgsfield, tell us how will you use it")
+    assert not is_onboarding_page("https://elevenlabs.io/app/speech-synthesis", "Text to Speech Generate")
+    assert _turnstile_checkbox_point({"x": 100, "y": 50, "height": 65}) == (128, 82.5)
