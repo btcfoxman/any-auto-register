@@ -1516,6 +1516,7 @@ def _firebase_session_from_page(page) -> dict[str, Any]:
 # 注册引导：优先选个人/个人创作者类选项，再继续/跳过，直到功能页
 _ONBOARDING_MARKERS = (
     "onboarding", "welcome to", "tell us", "how will you use", "what best describes",
+    "which best describes", "answer 3 quick questions", "quick questions", "tailor freebeat",
     "what brings you", "get to know you", "set up your", "complete your profile",
     "欢迎", "告诉我们", "你将如何使用", "完善资料",
 )
@@ -1523,7 +1524,7 @@ _ONBOARDING_PERSONAL_CHOICES = (
     # ElevenLabs 引导正确选择（ele2api 实测）：ElevenCreative、creator/video、Image & Video
     "ElevenCreative", "Image & Video", "Image and Video", "Video", "Creator",
     "Personal", "For personal use", "Personal use", "Individual", "Just me", "Myself",
-    "Content creator", "Hobby", "Hobbyist", "Just exploring", "Exploring",
+    "AI Hobbyist", "Content creator", "Hobby", "Hobbyist", "Just exploring", "Exploring",
     "Freelancer", "Student", "个人", "个人使用", "创作者", "爱好", "随便看看",
 )
 # 付费计划/营销类选项绝不选（跳过付费、不勾营销）
