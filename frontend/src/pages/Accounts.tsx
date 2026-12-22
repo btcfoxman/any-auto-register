@@ -1402,8 +1402,6 @@ function ActionMenu({
           }}
         />
       )}
-      {acc.platform === 'google' && (
-      )}
       <button onClick={onDetail} className="table-action-btn">详情</button>
       {actions.length > 0 && (
         <div className="relative">
