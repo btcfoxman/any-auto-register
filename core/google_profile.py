@@ -1403,7 +1403,7 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
             if now - blocked_since >= 60:
                 log_fn(CF_BLOCKED_MESSAGE)
                 return False
-            if now - blocked_last_refresh >= 12:
+            if now - blocked_last_refresh >= 12 and not embedded:
                 blocked_last_refresh = now
                 try:
                     page.reload(wait_until="domcontentloaded", timeout=30000)
@@ -1434,8 +1434,10 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
                     last_frame_key = frame_key
                 page.wait_for_timeout(4000)
                 continue
-        # widget 未出现才刷新等待出现；已出现只点不刷；刚点过有沉降窗
-        if now - last_refresh >= 12 and now - last_click >= 20 and not widget_present:
+        # widget 未出现才刷新等待出现；已出现只点不刷；刚点过有沉降窗。
+        # embedded（sso-callback）绝不刷新：auth_attempt_id 一次性，
+        # 页面先 Wait 再出验证器，刷新会让 security check 直接失败。
+        if not embedded and now - last_refresh >= 12 and now - last_click >= 20 and not widget_present:
             try:
                 page.reload(wait_until="domcontentloaded", timeout=30000)
             except Exception:
@@ -2093,7 +2095,7 @@ def authorize_site(
                     log_fn(f"{preset.name} 点 Google 后仍在登录页，重试")
                 # cookie 同意弹窗可能挡住登录按钮
                 _click_button_text(page, ("Accept all cookies", "Accept all", "Accept", "同意全部", "接受全部"))
-                if time.time() - last_progress > 30 and "site_stall_reloaded" not in trace:
+                if time.time() - last_progress > 30 and "site_stall_reloaded" not in trace and not is_auth_callback_url(current_url):
                     trace.append("site_stall_reloaded")
                     log_fn(f"{preset.name} 页面无进展，刷新重试。文本: {text[:240]!r}")
                     try:
