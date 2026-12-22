@@ -1162,41 +1162,28 @@ function ActionParamsModal({
     </div>
   )
 }
-// ── 实时查看浏览器（Google 授权自动执行画面，约每 2 秒刷新） ──
+// ── 实时查看浏览器（vid2api 同款 noVNC：真实画面，可交互） ──
 function LiveBrowserModal({ acc, onClose }: { acc: any; onClose: () => void }) {
-  const [src, setSrc] = useState<string>('')
+  const [url, setUrl] = useState<string>('')
   const [error, setError] = useState<string>('')
   useEffect(() => {
     let active = true
-    let objectUrl = ''
-    const load = async () => {
-      try {
-        const { blob } = await apiDownload(`/google-accounts/${acc.id}/live-screenshot`)
-        if (!active) return
-        const next = URL.createObjectURL(blob)
-        if (objectUrl) URL.revokeObjectURL(objectUrl)
-        objectUrl = next
-        setSrc(next)
-        setError('')
-      } catch {
-        if (active) setError('暂无实时截图（浏览器未运行或尚未截图），执行授权/登录后会自动出现')
-      }
-    }
-    load()
-    const timer = setInterval(load, 2000)
-    return () => { active = false; clearInterval(timer); if (objectUrl) URL.revokeObjectURL(objectUrl) }
+    apiFetch(`/google-accounts/${acc.id}/browser-viewer`, { method: 'POST' })
+      .then(resp => { if (active) setUrl(resp?.url || '/api/google-browser/viewer') })
+      .catch((e: any) => { if (active) setError(e?.message || '该账号浏览器当前未运行；执行登录/授权/保活期间打开即可实时查看') })
+    return () => { active = false }
   }, [acc.id])
   return createPortal(
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="max-h-full w-full max-w-4xl overflow-auto rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-4" onClick={e => e.stopPropagation()}>
+      <div className="flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-4" onClick={e => e.stopPropagation()}>
         <div className="mb-3 flex items-center justify-between">
-          <div className="text-sm font-medium text-[var(--text-primary)]">浏览器实时画面 · {acc.email}</div>
+          <div className="text-sm font-medium text-[var(--text-primary)]">浏览器实时画面（VNC）· {acc.email}</div>
           <button onClick={onClose} className="table-action-btn">关闭</button>
         </div>
-        {src
-          ? <img src={src} alt="浏览器实时画面" className="w-full rounded-xl border border-[var(--border)]" />
-          : <div className="py-16 text-center text-sm text-[var(--text-muted)]">{error || '加载中…'}</div>}
-        <div className="mt-2 text-xs text-[var(--text-muted)]">约每 2 秒刷新一次；授权/登录/CF 处理期间持续更新。</div>
+        {url
+          ? <iframe src={url} title="浏览器实时画面" className="h-[70vh] w-full rounded-xl border border-[var(--border)] bg-black" />
+          : <div className="py-16 text-center text-sm text-[var(--text-muted)]">{error || '正在连接…'}</div>}
+        <div className="mt-2 text-xs text-[var(--text-muted)]">noVNC 实时画面，可直接点击/输入操作远端浏览器；自动化执行期间持续可见。</div>
       </div>
     </div>,
     document.body,

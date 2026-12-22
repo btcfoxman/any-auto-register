@@ -5,8 +5,8 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from application.google_accounts import GoogleAccountsService
@@ -94,14 +94,16 @@ def authorize_google_account(account_id: int, body: AuthorizeRequest):
         raise HTTPException(400, str(exc)) from exc
 
 
-@router.get("/{account_id}/live-screenshot")
-def live_screenshot(account_id: int):
-    """实时查看浏览器自动执行情况（约每 2 秒更新的当前页截图）。"""
+@router.post("/{account_id}/browser-viewer")
+def browser_viewer(account_id: int, request: Request):
+    """发 noVNC 查看 ticket（vid2api 同款）：浏览器运行中才有会话。"""
+    from api.google_browser import PREFIX, issue_viewer_cookie
     try:
-        path = service.live_screenshot_path(account_id)
+        session = service.browser_viewer_session(account_id)
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
-    if path is None:
-        raise HTTPException(404, "暂无实时截图（浏览器未运行或尚未截图）")
-    return FileResponse(path, media_type="image/png",
-                        headers={"Cache-Control": "no-store"})
+    if session is None:
+        raise HTTPException(409, "该账号浏览器当前未运行；执行登录/授权/保活期间可实时查看")
+    result = JSONResponse({"url": PREFIX + "/viewer"})
+    issue_viewer_cookie(result, request, session)
+    return result

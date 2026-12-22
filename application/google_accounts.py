@@ -20,6 +20,7 @@ from core.google_profile import (
     login_google,
     parse_account_lines,
     profile_dir_for,
+    profile_key,
     read_profile_meta,
     utcnow_iso,
 )
@@ -154,11 +155,11 @@ class GoogleAccountsService:
         except Exception:
             pass
 
-    def live_screenshot_path(self, account_id: int):
-        """实时浏览器截图路径（profile/live.png），不存在返回 None。"""
+    def browser_viewer_session(self, account_id: int):
+        """该账号当前运行中的 VNC 桌面会话（无则 None）。"""
+        from core.google_desktop import session_for_key
         model = self._get_model(account_id)
-        path = profile_dir_for(model.email, self._config()) / "live.png"
-        return path if path.is_file() else None
+        return session_for_key(profile_key(model.email))
 
     def list_google_accounts(self) -> list[dict[str, Any]]:
         config = self._config()

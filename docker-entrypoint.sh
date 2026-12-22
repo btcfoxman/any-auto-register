@@ -11,15 +11,9 @@ export DISPLAY=:99
 # 等待 Xvfb 就绪
 sleep 1
 
-# 启动 x11vnc（无密码，仅本地 VNC）
-if [ -n "$VNC_PASSWORD" ]; then
-    x11vnc -display :99 -rfbauth <(x11vnc -storepasswd "$VNC_PASSWORD" /tmp/vncpass && echo /tmp/vncpass) -forever -shared &
-else
-    x11vnc -display :99 -nopw -forever -shared &
-fi
-
-# 启动 noVNC（端口 6080 -> VNC 5900）
-websockify --web=/usr/share/novnc 6080 localhost:5900 &
+# VNC 不再共享裸开：每个 Google profile 浏览器自带独立 Xvfb+x11vnc
+# （127.0.0.1 随机端口+随机密码，core/google_desktop.py），经已鉴权的
+# 同源 noVNC 网关 /api/google-browser/* 查看（vid2api 同款）。
 
 # 启动 FastAPI 后端
 exec uvicorn main:app --host 0.0.0.0 --port 8000

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Google 浏览器实时画面</title><style>
+body{display:flex;flex-direction:column;height:100vh;margin:0;background:#101826;color:#e2e8f0;font:13px system-ui}
+#topbar{display:flex;align-items:center;gap:10px;padding:8px 12px;min-height:20px}
+#status{flex:1;min-width:0}
+#reconnect{margin:0 12px 8px;padding:7px 10px;color:#e2e8f0;background:#334155;border:1px solid #64748b;border-radius:5px;cursor:pointer;font:inherit}
+#clipboard{display:flex;gap:8px;align-items:center;padding:0 12px 8px;box-sizing:border-box}
+#clipboard-text{min-width:0;flex:1;padding:7px 9px;color:#e2e8f0;background:#1e293b;border:1px solid #475569;border-radius:5px;font:inherit}
+#clipboard button{padding:7px 10px;color:#e2e8f0;background:#334155;border:1px solid #64748b;border-radius:5px;cursor:pointer;font:inherit;white-space:nowrap}
+#clipboard button:disabled{opacity:.5;cursor:not-allowed}
+#screen{flex:1;min-height:0}
+</style></head><body>
+<div id="topbar"><div id="status" role="status">正在连接服务器浏览器…</div></div>
+<button id="reconnect" type="button" hidden>重新连接画面</button>
+<div id="clipboard">
+  <input id="clipboard-text" type="text" autocomplete="off" spellcheck="false" placeholder="在这里粘贴文字，再发送到远端" aria-label="发送到远端的文字">
+  <button id="show-text" type="button" aria-pressed="true">隐藏</button>
+  <button id="send-text" type="button" disabled>发送到远端剪贴板</button>
+</div>
+<div id="screen"></div>
+<script type="module">
+// 移植自 vid2api app/static/account-viewer.html（去掉派单/自动化状态部分，
+// 本项目是看自动化执行中的 Google profile 浏览器，可直接交互）。
+const status = document.getElementById('status');
+const clipboardText = document.getElementById('clipboard-text');
+const sendText = document.getElementById('send-text');
+const showText = document.getElementById('show-text');
+const reconnect = document.getElementById('reconnect');
+let rfb = null;
+let connected = false;
+let connecting = false;
+// A new document also clears failed ES-module imports cached by the browser.
+// Reconnect only the viewer; never restart the automation.
+reconnect.addEventListener('click', () => location.reload());
+showText.addEventListener('click', () => {
+  const showing = clipboardText.type === 'password';
+  clipboardText.type = showing ? 'text' : 'password';
+  showText.textContent = showing ? '隐藏' : '显示';
+  showText.setAttribute('aria-pressed', String(showing));
+});
+async function connectScreen() {
+  if (connected || connecting) return;
+  connecting = true;
+  try {
+    const response = await fetch('/api/google-browser/credentials', {credentials: 'same-origin', cache: 'no-store'});
+    if (!response.ok) throw new Error('no-session');
+    const credentials = await response.json();
+    let RFB;
+    try { ({default: RFB} = await import('/api/google-browser/novnc/core/rfb.js')); }
+    catch { status.textContent = '远端画面组件加载中断，请稍后点击“重新连接画面”；浏览器窗口会保留'; reconnect.hidden = false; return; }
+    const url = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/google-browser/websockify`;
+    rfb = new RFB(document.getElementById('screen'), url, {credentials:{password:credentials.password}});
+    rfb.scaleViewport = true;
+    rfb.addEventListener('connect', () => {
+      connected = true;
+      sendText.disabled = false;
+      status.textContent = '已连接 · ' + (credentials.email || '') + ' · 可直接操作，也可在上方粘贴文字发送到远端';
+    });
+    rfb.addEventListener('disconnect', () => {
+      connected = false;
+      rfb = null;
+      sendText.disabled = true;
+      status.textContent = '画面连接已结束（浏览器可能已关闭）；重新执行登录/授权后可再次打开';
+      reconnect.hidden = false;
+    });
+    rfb.addEventListener('securityfailure', () => { status.textContent = '画面验证失败，请重新打开查看窗口'; });
+    window.addEventListener('pagehide', () => { if (rfb) rfb.disconnect(); }, {once: true});
+  } catch (error) {
+    status.textContent = error.message === 'no-session'
+      ? '该账号浏览器当前未运行；执行登录/授权/保活期间打开即可实时查看'
+      : error.message;
+    reconnect.hidden = false;
+  } finally { connecting = false; }
+}
+sendText.addEventListener('click', () => {
+  if (!rfb || !clipboardText.value) {
+    if (!clipboardText.value) status.textContent = '请先在上方输入框粘贴文字';
+    return;
+  }
+  rfb.clipboardPasteFrom(clipboardText.value);
+  status.textContent = '已发送到远端剪贴板 · 请点击远端输入框，再按 Ctrl+V';
+  clipboardText.value = '';
+});
+await connectScreen();
+</script></body></html>

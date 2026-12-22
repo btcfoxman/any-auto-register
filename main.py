@@ -48,6 +48,7 @@ from api.config import router as config_router
 from core.auth import AuthMiddleware
 from core.cors import PrivateNetworkAccessMiddleware
 from api.google_accounts import router as google_accounts_router
+from api.google_browser import router as google_browser_router
 from api.health import router as health_router
 from api.lifecycle import router as lifecycle_router
 from api.platform_capabilities import router as platform_capabilities_router
@@ -121,6 +122,7 @@ app.include_router(actions_router, prefix="/api")
 app.include_router(auth_router, prefix="/api")
 app.include_router(config_router, prefix="/api")
 app.include_router(google_accounts_router, prefix="/api")
+app.include_router(google_browser_router, prefix="/api")
 app.include_router(health_router, prefix="/api")
 app.include_router(lifecycle_router, prefix="/api")
 app.include_router(platforms_router, prefix="/api")

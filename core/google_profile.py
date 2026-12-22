@@ -408,7 +408,7 @@ class GoogleProfileBrowser:
         self._pw = None
         self.context = None
         self.page = None
-        self._live_shot_at = 0.0
+        self.desktop = None  # GoogleDesktop | None（VNC 桌面，见 core/google_desktop.py）
 
     def __enter__(self) -> "GoogleProfileBrowser":
         if not self._lock.acquire(blocking=False):
@@ -418,9 +418,24 @@ class GoogleProfileBrowser:
             from playwright.sync_api import sync_playwright
 
             self.profile_dir.mkdir(parents=True, exist_ok=True)
+            # vid2api 同款 VNC：组件齐全时浏览器 headed 跑在该 profile
+            # 独立 Xvfb 桌面上，账号页「查看浏览器」经 noVNC 实时看/操作；
+            # 组件缺失（本地开发）回退原 headless 配置。
+            from core.google_desktop import GoogleDesktop, desktop_available, register_session
+            display = ""
+            if desktop_available():
+                try:
+                    self.desktop = GoogleDesktop()
+                    display = self.desktop.start()
+                    register_session(profile_key(self.email), self.email, self.desktop)
+                    self.log(f"VNC 桌面已启动（{display}），可在账号页「查看浏览器」实时查看/操作")
+                except Exception as exc:
+                    self.log(f"VNC 桌面启动失败，回退 headless: {exc}")
+                    self.desktop = None
+                    display = ""
             self._pw = sync_playwright().start()
             kwargs: dict[str, Any] = {
-                "headless": self.config.headless,
+                "headless": False if display else self.config.headless,
                 "locale": "en-US",
                 "viewport": {"width": 1280, "height": 800},
                 "ignore_https_errors": self.config.ignore_https_errors,
@@ -437,6 +452,9 @@ class GoogleProfileBrowser:
                 kwargs["executable_path"] = self.config.browser_executable_path
             elif self.config.browser_channel:
                 kwargs["channel"] = self.config.browser_channel
+            if display:
+                kwargs["env"] = {**os.environ, "DISPLAY": display}
+                kwargs["args"] = [*kwargs["args"], "--window-size=1280,800", "--window-position=0,0"]
             self.context = self._pw.chromium.launch_persistent_context(str(self.profile_dir), **kwargs)
             pages = [p for p in self.context.pages if not p.is_closed()]
             self.page = pages[0] if pages else self.context.new_page()
@@ -459,6 +477,11 @@ class GoogleProfileBrowser:
         self.context = None
         self.page = None
         self._pw = None
+        if self.desktop is not None:
+            from core.google_desktop import unregister_session
+            unregister_session(profile_key(self.email), self.desktop)
+            self.desktop.close()
+            self.desktop = None
         if self._locked:
             self._locked = False
             self._lock.release()
@@ -500,24 +523,6 @@ class GoogleProfileBrowser:
             return str(path)
         except Exception:
             return ""
-
-    def live_shot(self, *, force: bool = False) -> None:
-        """实时查看：约每 2 秒把当前页截图原子写到 profile/live.png。
-        Playwright sync API 非线程安全，只能在主循环里节流调用。"""
-        now = time.time()
-        if not force and now - self._live_shot_at < 2:
-            return
-        self._live_shot_at = now
-        try:
-            page = self.active_page()
-            if page is None or page.is_closed():
-                return
-            self.profile_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self.profile_dir / "live.png.tmp"
-            page.screenshot(path=str(tmp))
-            os.replace(tmp, self.profile_dir / "live.png")
-        except Exception:
-            pass
 
     def cookies(self, domain_substrings: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         if not self.context:
@@ -805,7 +810,6 @@ def _login_google_in_browser(
     last_state = ""
     stall_rounds = 0
     while time.time() < deadline:
-        browser.live_shot()
         page = browser.active_page()
         url = page.url or ""
         text = _page_text(page)
@@ -1316,7 +1320,6 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
     blocked_last_refresh = 0.0
     log_fn(f"命中 Cloudflare 验证，按 vid2api 节奏处理（预算 {budget}s，可在账号页「查看浏览器」实时看）…")
     while time.time() < deadline:
-        browser.live_shot()
         if page.is_closed():
             page = browser.active_page()
         text = _page_text(page)
@@ -1689,7 +1692,6 @@ def authorize_site(
         onboarding_rounds = 0
         turnstile_clicks = 0
         while time.time() < deadline:
-            browser.live_shot()
             page = browser.active_page()
             if page.is_closed():
                 time.sleep(1)

@@ -13,12 +13,12 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     # 浏览器运行依赖
     chromium chromium-driver \
-    # 虚拟显示 + VNC
-    xvfb x11vnc \
+    # 虚拟显示 + VNC（vid2api 同款：xvfb x11vnc fluxbox novnc websockify）
+    xauth xvfb x11vnc fluxbox \
     # noVNC 依赖
     novnc websockify \
     # 其他
-    curl ca-certificates fonts-liberation libnss3 libatk-bridge2.0-0 \
+    curl ca-certificates fonts-liberation fonts-noto-cjk libnss3 libatk-bridge2.0-0 \
     libdrm2 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libxkbcommon0 \
     libasound2 libpango-1.0-0 libcairo2 libgtk-3-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -55,6 +55,6 @@ RUN chmod +x /docker-entrypoint.sh
 # 不设置则无密码保护（适用于本地使用）
 ENV APP_PASSWORD=""
 
-EXPOSE 8000 6080 8889
+EXPOSE 8000 8889
 
 ENTRYPOINT ["/docker-entrypoint.sh"]
