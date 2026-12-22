@@ -1007,7 +1007,7 @@ def _click_turnstile_checkbox(page, log_fn) -> bool:
                   const r = el.getBoundingClientRect();
                   if (r.width <= 0 || r.height <= 0) continue;
                   const src = el.src || '';
-                  if (/challenges\.cloudflare\.com|turnstile|cdn-cgi\/challenge/i.test(src)
+                  if (/challenges\.cloudflare\.com|turnstile|cdn-cgi\/challenge|hcaptcha\.com.*frame=checkbox/i.test(src)
                       || (r.width >= 280 && r.width <= 340 && r.height >= 55 && r.height <= 90)) {
                     out.push({x: ox + r.left, y: oy + r.top, width: r.width, height: r.height, src});
                   }
@@ -1024,7 +1024,7 @@ def _click_turnstile_checkbox(page, log_fn) -> bool:
         try:
             x, y = _turnstile_checkbox_point(rect)
             page.mouse.click(x, y)
-            log_fn(f"已点击 Cloudflare Turnstile 复选框 ({int(x)},{int(y)})")
+            log_fn(f"已点击验证复选框 Turnstile/hCaptcha ({int(x)},{int(y)})")
             return True
         except Exception:
             continue
@@ -1231,6 +1231,7 @@ def authorize_site(
         went_through_google = False
         signin_attempts = 0
         signin_clicked_at = 0.0
+        google_clicked_at = 0.0
         last_progress = time.time()
         last_state = ""
         last_host = ""
@@ -1392,6 +1393,7 @@ def authorize_site(
                     )
                     if clicked:
                         clicked_google = True
+                        google_clicked_at = time.time()
                         last_progress = time.time()
                         trace.append(f"google_button:{clicked}")
                         log_fn(f"{preset.name} 已点 Google 登录: {clicked}")
@@ -1401,6 +1403,13 @@ def authorize_site(
                     if clicked_signin and time.time() - signin_clicked_at > 12:
                         clicked_signin = False
                         trace.append("signin_retry")
+                # 点了 Google 却仍停在站点登录页（弹窗被拦/点击未生效）：重置重试
+                if clicked_google and not went_through_google and has_signin and time.time() - google_clicked_at > 15:
+                    clicked_google = False
+                    clicked_signin = True
+                    signin_clicked_at = time.time()
+                    trace.append("google_retry")
+                    log_fn(f"{preset.name} 点 Google 后仍在登录页，重试")
                 if time.time() - last_progress > 75:
                     break
                 page.wait_for_timeout(1500)
