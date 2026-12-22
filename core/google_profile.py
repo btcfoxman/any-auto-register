@@ -1859,6 +1859,24 @@ def authorize_site(
                         "message": f"授权 {preset.name} 时 Google 要求额外验证（{state}），后续再接",
                         "screenshot": browser.screenshot(state), "trace": trace,
                     }
+                # 账号在选择器里是 Signed out：选完会要求输密码，授权流程内直接补登
+                if state == "password" or page.locator('input[type="password"]:visible').count():
+                    if password and _type_into(page, 'input[type="password"]:visible', password):
+                        trace.append("google_password_entered")
+                        log_fn("Google 要求输密码（账号已登出），已填入并继续")
+                        if not _click_text(page, ("Next", "下一步")):
+                            page.keyboard.press("Enter")
+                        last_progress = time.time()
+                        _safe_wait(page, 2200)
+                        continue
+                if state == "identifier" or page.locator('#identifierId').count():
+                    if _type_into(page, '#identifierId, input[name="identifier"], input[type="email"]', email):
+                        trace.append("google_identifier_entered")
+                        if not _click_text(page, ("Next", "下一步")):
+                            page.keyboard.press("Enter")
+                        last_progress = time.time()
+                        _safe_wait(page, 1800)
+                        continue
                 clicked = (
                     _click_button_text(page, ("Continue", "继续", "Allow", "允许"))
                     or _click_exact_text(page, ("Continue", "继续", "Allow", "允许"))
