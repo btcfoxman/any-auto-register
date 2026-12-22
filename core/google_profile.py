@@ -2206,6 +2206,18 @@ def authorize_site(
                     _safe_wait(page, 1500)
                     continue
                 callback_since = 0.0
+                # 站点报 Unable to sign in（多为 Google 账号 Signed out 需补登
+                # 或弹窗流程中断）：重置状态重新走 Google 登录，不等 token。
+                if "unable to sign in" in text.lower() and "unable_signin_retry" not in trace:
+                    trace.append("unable_signin_retry")
+                    log_fn(f"{preset.name} 提示 Unable to sign in，重新走 Google 登录（补登密码）")
+                    went_through_google = False
+                    clicked_google = False
+                    clicked_signin = True
+                    signin_clicked_at = time.time()
+                    token_wait_since = 0.0
+                    last_progress = time.time()
+                    continue
                 # 回到站点但 token cookie 可能异步写入：先等最多 30 秒拿 token，
                 # 避免无 token 就报成功（下游同步 Freebeat2API 需要 access_token）。
                 if not token and went_through_google and not has_signin:
