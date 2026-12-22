@@ -24,10 +24,21 @@ from core.google_profile import (
     read_profile_meta,
     utcnow_iso,
 )
+from core.ele2api_sync import sync_account_to_ele2api
 from core.proxy_display import proxy_display_from_overview
 from domain.accounts import AccountCreateCommand, AccountUpdateCommand
 
 GOOGLE_PLATFORM = "google"
+
+# Google 注册/取号登录成功后自动授权的站点（串行顺序）与开关默认值：
+# 三站自动授权默认开；自动同步下游 Freebeat/ElevenLabs 默认开，
+# Higgsfield 暂未接下游同步，默认关。
+AUTO_AUTHORIZE_SITES = (
+    # (site, 展示名, 自动授权默认, 自动同步默认, 下游名)
+    ("freebeat", "Freebeat", True, True, "freebeat2api"),
+    ("elevenlabs", "ElevenLabs", True, True, "ele2api"),
+    ("higgsfield", "Higgsfield", True, False, "higg2api"),
+)
 
 
 class GoogleAccountsService:
@@ -37,6 +48,23 @@ class GoogleAccountsService:
     # -- 基础 ---------------------------------------------------------------
     def _config(self, overrides: dict[str, Any] | None = None) -> GoogleProfileConfig:
         return GoogleProfileConfig.from_store(overrides)
+
+    @staticmethod
+    def _switch_enabled(key: str, default: bool, overrides: dict[str, Any] | None = None) -> bool:
+        """自动授权/自动同步开关：overrides > config_store > 默认值。"""
+        value: Any = (overrides or {}).get(key)
+        if value in (None, ""):
+            try:
+                from core.config_store import config_store
+
+                value = config_store.get(key, "")
+            except Exception:
+                value = ""
+        if value in (None, ""):
+            return default
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in {"1", "true", "yes", "y", "on"}
 
     def _find(self, email: str, platform: str = GOOGLE_PLATFORM) -> AccountModel | None:
         with Session(engine) as session:
@@ -291,7 +319,7 @@ class GoogleAccountsService:
                 extra=card.get("extra", ""), config=config,
             )
             if login_after:
-                account["login"] = self.login_account(int(account["id"]), overrides=overrides, log_fn=log_fn)
+                account["login"] = self.login_account(int(account["id"]), overrides=overrides, log_fn=log_fn, auto_authorize=True)
             accounts.append(account)
         return {"ok": True, "order_sn": acquired["order_sn"], "accounts": accounts}
 
@@ -313,7 +341,7 @@ class GoogleAccountsService:
                 extra=card.get("extra", ""), config=config,
             )
             if login_after:
-                account["login"] = self.login_account(int(account["id"]), overrides=overrides, log_fn=log_fn)
+                account["login"] = self.login_account(int(account["id"]), overrides=overrides, log_fn=log_fn, auto_authorize=True)
             accounts.append(account)
         return {"ok": True, "accounts": accounts}
 
@@ -324,6 +352,7 @@ class GoogleAccountsService:
         *,
         overrides: dict[str, Any] | None = None,
         log_fn: Callable[[str], None] = print,
+        auto_authorize: bool = False,
     ) -> dict[str, Any]:
         model = self._get_model(account_id)
         config = self._config_for_account(model, overrides, log_fn=log_fn)
@@ -338,7 +367,59 @@ class GoogleAccountsService:
             "google_last_message": result.message,
             "valid": result.ok,
         })
+        if result.ok and auto_authorize:
+            # 注册/取号登录成功后按各站开关自动授权+同步；单站失败不
+            # 影响 Google 登录成功结论，结果汇总进 login.auto_authorize。
+            data["auto_authorize"] = self.auto_authorize_sites(
+                account_id, overrides=overrides, log_fn=log_fn
+            )
         return data
+
+    def auto_authorize_sites(
+        self,
+        account_id: int,
+        *,
+        overrides: dict[str, Any] | None = None,
+        log_fn: Callable[[str], None] = print,
+    ) -> dict[str, Any]:
+        """Google 登录成功后串行自动授权 Freebeat→ElevenLabs→Higgsfield。
+
+        每站由各自设置开关控制（{site}_auto_authorize，默认开）；
+        自动同步下游由 {site}_auto_sync 控制（在 authorize_account 内
+        执行）。单站失败/异常不阻断其他站；authorize 本身可重跑，
+        重复触发幂等。"""
+        results: dict[str, Any] = {}
+        for site, label, auth_default, _sync_default, _downstream in AUTO_AUTHORIZE_SITES:
+            if not self._switch_enabled(f"{site}_auto_authorize", auth_default, overrides):
+                log_fn(f"[自动授权] {label} 自动授权登录已关闭（{site}_auto_authorize），跳过")
+                results[site] = {"ok": False, "skipped": True, "state": "auto_authorize_disabled",
+                                 "message": "自动授权登录开关已关闭"}
+                continue
+            log_fn(f"[自动授权] 开始授权登录 {label} …")
+            try:
+                result = self.authorize_account(
+                    account_id, site=site, overrides=overrides, log_fn=log_fn
+                )
+            except Exception as exc:
+                log_fn(f"[自动授权] {label} 授权异常（不影响其他站）: {exc}")
+                results[site] = {"ok": False, "state": "error", "message": str(exc)}
+                continue
+            entry = {
+                "ok": bool(result.get("ok")),
+                "state": result.get("state", ""),
+                "message": result.get("message", ""),
+            }
+            for sub_key in ("freebeat_account", "elevenlabs_account", "higgsfield_account"):
+                if isinstance(result.get(sub_key), dict):
+                    entry[sub_key] = result[sub_key]
+            results[site] = entry
+            log_fn(f"[自动授权] {label} {'成功' if entry['ok'] else '未成功'}（{entry['state']}）: {entry['message']}")
+        summary = "，".join(
+            f"{label}={'跳过' if results[site].get('skipped') else ('成功' if results[site]['ok'] else '失败')}"
+            for site, label, *_ in AUTO_AUTHORIZE_SITES
+        )
+        log_fn(f"[自动授权] 汇总: {summary}")
+        return results
 
     def keepalive_account(
         self,
@@ -428,10 +509,25 @@ class GoogleAccountsService:
             f"google_site_{result['site']}_checked_at": utcnow_iso(),
             "google_last_message": result.get("message", ""),
         })
+        sync_defaults = {site: sync_default for site, _l, _a, sync_default, _d in AUTO_AUTHORIZE_SITES}
+        sync_downstream = self._switch_enabled(
+            f"{result['site']}_auto_sync", sync_defaults.get(result["site"], False), overrides
+        )
         if result.get("ok") and result["site"] == "freebeat":
-            result["freebeat_account"] = self._upsert_freebeat_account(model.email, result, proxy_url=config.proxy, log_fn=log_fn)
+            result["freebeat_account"] = self._upsert_freebeat_account(
+                model.email, result, proxy_url=config.proxy, log_fn=log_fn,
+                sync_downstream=sync_downstream,
+            )
         if result.get("ok") and result["site"] == "elevenlabs":
-            result["elevenlabs_account"] = self._upsert_elevenlabs_account(model.email, result, proxy_url=config.proxy, log_fn=log_fn)
+            result["elevenlabs_account"] = self._upsert_elevenlabs_account(
+                model.email, result, proxy_url=config.proxy, log_fn=log_fn,
+                sync_downstream=sync_downstream,
+            )
+        if result.get("ok") and result["site"] == "higgsfield":
+            if sync_downstream:
+                log_fn("[自动同步] Higgsfield 下游同步暂未接（higg2api），开关已开但跳过执行")
+            else:
+                log_fn("[自动同步] Higgsfield 自动同步已关闭（higgsfield_auto_sync），跳过")
         # Higgsfield：成功、引导未完成或 CF 待处理但已拿到 cookie 时都入库
         # 并保留 profile 会话，后续换 IP/重试可续上，不丢已登录状态。
         if result["site"] == "higgsfield" and (
@@ -454,7 +550,8 @@ class GoogleAccountsService:
         return result
 
     def _upsert_freebeat_account(
-        self, email: str, auth_result: dict[str, Any], *, proxy_url: str = "", log_fn: Callable[[str], None]
+        self, email: str, auth_result: dict[str, Any], *, proxy_url: str = "",
+        log_fn: Callable[[str], None], sync_downstream: bool = True,
     ) -> dict[str, Any]:
         token = str(auth_result.get("token") or "")
         overview: dict[str, Any] = {
@@ -488,9 +585,11 @@ class GoogleAccountsService:
                 )
             )
             account_id = int(account["id"])
-        # 有 token 就立刻走现有 Freebeat 状态/保活同步链路验证一次
+        # 有 token 且自动同步开：立刻走现有 Freebeat 保活/同步 freebeat2api 链路
         synced = False
-        if token:
+        if token and not sync_downstream:
+            log_fn("[自动同步] Freebeat 自动同步已关闭（freebeat_auto_sync），跳过同步 freebeat2api")
+        if token and sync_downstream:
             try:
                 from infrastructure.platform_runtime import PlatformRuntime
                 from domain.actions import ActionExecutionCommand
@@ -509,7 +608,8 @@ class GoogleAccountsService:
 
 
     def _upsert_elevenlabs_account(
-        self, email: str, auth_result: dict[str, Any], *, proxy_url: str = "", log_fn: Callable[[str], None]
+        self, email: str, auth_result: dict[str, Any], *, proxy_url: str = "",
+        log_fn: Callable[[str], None], sync_downstream: bool = True,
     ) -> dict[str, Any]:
         """ElevenLabs 授权成功后入库 platform="elevenlabs"，账号列表可见、可同步 ele2api。"""
         firebase = dict(auth_result.get("firebase") or {})
@@ -552,7 +652,19 @@ class GoogleAccountsService:
             )
             account_id = int(account["id"])
         log_fn(f"ElevenLabs 账号已入库: {email}（Firebase token {'有' if token else '无'}）")
-        return {"id": account_id, "email": email, "firebase_token_present": bool(token)}
+        ele2api_synced = False
+        if sync_downstream:
+            # 未配置 ele2api_url 时 sync 函数日志提示跳过并返回 False，不报错
+            from types import SimpleNamespace
+
+            ele2api_synced = bool(sync_account_to_ele2api(
+                SimpleNamespace(email=email, token=token, extra=dict(overview)),
+                log_fn=log_fn,
+            ))
+        else:
+            log_fn("[自动同步] ElevenLabs 自动同步已关闭（elevenlabs_auto_sync），跳过同步 ele2api")
+        return {"id": account_id, "email": email,
+                "firebase_token_present": bool(token), "ele2api_synced": ele2api_synced}
 
 
     def _upsert_higgsfield_account(

@@ -275,6 +275,7 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
       desc: '使用已登录的 Google 授权账号 profile 授权登录 ElevenLabs：在账号页对 Google 账号点「授权登录 ElevenLabs」，走账号粘性代理，注册引导自动选个人选项直到进入功能页。',
       items: [
         { key: 'elevenlabs_site_url', label: '站点地址(留空默认)', placeholder: 'https://elevenlabs.io/' },
+        { key: 'elevenlabs_auto_authorize', label: 'Google 注册成功后自动授权登录', placeholder: 'true' },
       ],
     }, {
       section: 'ele2api 同步',
@@ -282,6 +283,7 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
       items: [
         { key: 'ele2api_url', label: '接口地址', placeholder: 'http://127.0.0.1:8792' },
         { key: 'ele2api_api_key', label: 'Admin Token', placeholder: 'ELE_ADMIN_TOKEN', secret: true },
+        { key: 'elevenlabs_auto_sync', label: '授权成功后自动同步 ele2api', placeholder: 'true' },
       ],
     }],
   },
@@ -307,6 +309,13 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
         { key: 'higg_proxy_reuse_cooldown_seconds', label: '代理出口复用冷却秒数', placeholder: '120' },
         { key: 'higg_turnstile_max_sessions', label: '单出口 Turnstile 会话上限', placeholder: '2' },
         { key: 'higg_turnstile_max_proof_responses', label: '单出口验证请求上限', placeholder: '8' },
+      ],
+    }, {
+      section: 'Google 授权登录',
+      desc: 'Google 授权邮箱注册成功后自动授权登录 Higgsfield；下游同步暂未接，默认关闭。',
+      items: [
+        { key: 'higgsfield_auto_authorize', label: 'Google 注册成功后自动授权登录', placeholder: 'true' },
+        { key: 'higgsfield_auto_sync', label: '授权成功后自动同步下游(暂未接)', placeholder: 'false' },
       ],
     }, {
       section: 'Higg2API',
@@ -379,6 +388,7 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
         { key: 'freebeat_send_code_turnstile_wait_seconds', label: 'CF 验证完成等待秒数', placeholder: '75' },
         { key: 'freebeat_send_code_browser_timeout_seconds', label: '发送验证码超时秒数', placeholder: '120' },
         { key: 'freebeat_send_code_browser_required', label: '浏览器发送失败则直接失败', placeholder: 'false' },
+        { key: 'freebeat_auto_authorize', label: 'Google 注册成功后自动授权登录', placeholder: 'true' },
         { key: 'freebeat_auto_questionnaire', label: '注册后自动问卷', placeholder: 'true' },
         { key: 'freebeat_auto_daily_sign_in', label: '注册后自动签到', placeholder: 'true' },
       ],
@@ -390,6 +400,7 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
         { key: 'freebeat2api_api_key', label: '接口密钥', placeholder: 'sk-test-api-key', secret: true },
         { key: 'freebeat2api_max_concurrency', label: '最大并发', placeholder: '1' },
         { key: 'freebeat2api_enable_auto_maintenance', label: '启用远端维护', placeholder: 'true' },
+        { key: 'freebeat_auto_sync', label: '授权成功后自动同步 freebeat2api', placeholder: 'true' },
       ],
     }],
   },
