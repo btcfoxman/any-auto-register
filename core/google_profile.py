@@ -1003,6 +1003,10 @@ def _click_turnstile_checkbox(page, log_fn) -> bool:
             """() => {
               const out = [];
               const scan = (doc, ox, oy) => {
+                // CF interstitial 的 Turnstile 藏在 shadow root 里，必须穿透扫描
+                for (const el of doc.querySelectorAll('*')) {
+                  if (el.shadowRoot) scan(el.shadowRoot, ox, oy);
+                }
                 for (const el of doc.querySelectorAll('iframe')) {
                   const r = el.getBoundingClientRect();
                   if (r.width <= 0 || r.height <= 0) continue;
@@ -1034,15 +1038,22 @@ def _click_turnstile_checkbox(page, log_fn) -> bool:
 def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfig, log_fn) -> bool:
     """CF 卡点：先等自愈，再点 Turnstile 复选框（vid2api 同款），最后调用户 hook。"""
     page = browser.active_page()
-    deadline = time.time() + max(0, config.cf_wait_seconds)
+    wait_seconds = max(60, config.cf_wait_seconds)
+    deadline = time.time() + wait_seconds
     clicks = 0
+    log_fn(f"命中 Cloudflare 验证，等待自愈/点击复选框（最多 {wait_seconds}s）…")
     while time.time() < deadline:
         if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
             return True
         # 给自愈几秒后开始点复选框，最多点 3 次、间隔等待验证完成
-        if clicks < 3 and time.time() > deadline - max(0, config.cf_wait_seconds) + 5:
+        if clicks < 6 and time.time() > deadline - wait_seconds + 5:
             if _click_turnstile_checkbox(page, log_fn):
                 clicks += 1
+                page.wait_for_timeout(6000)
+                continue
+            elif clicks == 0:
+                log_fn("CF 页未找到 Turnstile iframe（可能纯 JS 挑战），继续等待自愈…")
+                clicks = -1  # 只提示一次，后续仍尝试点击
                 page.wait_for_timeout(4000)
                 continue
         page.wait_for_timeout(2000)
