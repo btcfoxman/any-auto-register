@@ -1622,6 +1622,17 @@ def authorize_site(
                     signin_clicked_at = time.time()
                     trace.append("google_retry")
                     log_fn(f"{preset.name} 点 Google 后仍在登录页，重试")
+                # cookie 同意弹窗可能挡住登录按钮
+                _click_button_text(page, ("Accept all cookies", "Accept all", "Accept", "同意全部", "接受全部"))
+                if time.time() - last_progress > 30 and "site_stall_reloaded" not in trace:
+                    trace.append("site_stall_reloaded")
+                    log_fn(f"{preset.name} 页面无进展，刷新重试。文本: {text[:240]!r}")
+                    try:
+                        page.reload(wait_until="domcontentloaded", timeout=30000)
+                    except Exception:
+                        pass
+                    last_progress = time.time()
+                    continue
                 if time.time() - last_progress > 75:
                     break
                 _safe_wait(page, 1500)
