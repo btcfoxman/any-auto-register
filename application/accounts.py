@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TypeAlias
 
 from core.datetime_utils import serialize_datetime
+from core.proxy_display import proxy_display_from_overview
 from core.config_store import config_store
 from domain.accounts import (
     AccountBatchDeleteCommand,
@@ -120,12 +121,17 @@ class AccountsService:
             "total": total,
             "page": query.page,
             "page_size": query.page_size,
-            "items": [self._serialize(item) for item in items],
+            "items": [self._serialize(item, public=True) for item in items],
         }
 
     def get_account(self, account_id: int) -> dict | None:
         item = self.repository.get(account_id)
         return self._serialize(item) if item else None
+
+    def get_account_public(self, account_id: int) -> dict | None:
+        """对外详情：剥离 overview 原始代理 URL，只留脱敏 proxy_display。"""
+        item = self.repository.get(account_id)
+        return self._serialize(item, public=True) if item else None
 
     def create_account(self, command: AccountCreateCommand) -> dict:
         return self._serialize(self.repository.create(command))
@@ -289,7 +295,15 @@ class AccountsService:
         }
 
     @staticmethod
-    def _serialize(item: AccountRecord) -> dict:
+    def _serialize(item: AccountRecord, *, public: bool = False) -> dict:
+        overview = dict(item.overview or {})
+        # 代理 IP 脱敏展示（scheme://host:port）；公开序列化剥离原始
+        # proxy_url/google_proxy_url，避免列表/详情回显代理凭证。
+        # 内部 get_account 保留原文（粘性代理/轮换逻辑依赖）。
+        overview["proxy_display"] = proxy_display_from_overview(overview)
+        if public:
+            overview.pop("proxy_url", None)
+            overview.pop("google_proxy_url", None)
         return {
             "id": item.id,
             "platform": item.platform,
@@ -304,7 +318,7 @@ class AccountsService:
             "plan_state": item.plan_state,
             "plan_name": item.plan_name,
             "display_status": item.display_status,
-            "overview": item.overview,
+            "overview": overview,
             "display_summary": item.display_summary,
             "credentials": item.credentials,
             "provider_accounts": item.provider_accounts,

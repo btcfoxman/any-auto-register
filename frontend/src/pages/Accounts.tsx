@@ -2307,12 +2307,13 @@ export default function Accounts() {
         <table className="table-fixed w-full min-w-[900px] text-sm">
           <colgroup>
             <col className="w-10" />
-            <col className="w-[30%]" />
-            <col className="w-[12%]" />
             <col className="w-[26%]" />
-            <col className="w-[8%]" />
-            <col className="w-[12%]" />
-            <col className="w-[12%]" />
+            <col className="w-[11%]" />
+            <col className="w-[23%]" />
+            <col className="w-[14%]" />
+            <col className="w-[7%]" />
+            <col className="w-[11%]" />
+            <col className="w-[11%]" />
           </colgroup>
           <thead className="sticky top-0 z-10  bg-[var(--bg-pane)]/80">
             <tr className="border-b border-[var(--border)] text-xs uppercase tracking-wider font-medium text-[var(--text-muted)]">
@@ -2327,6 +2328,7 @@ export default function Accounts() {
               <th className="px-3 py-2 text-left">邮箱</th>
               <th className="px-3 py-2 text-left">密码</th>
               <th className="px-3 py-2 text-left">状态</th>
+              <th className="px-3 py-2 text-left">代理IP</th>
               <th className="px-3 py-2 text-left">试用链接</th>
               <th className="px-3 py-2 text-left">注册时间</th>
               <th className="px-3 py-2 text-right">操作</th>
@@ -2335,7 +2337,7 @@ export default function Accounts() {
           <tbody>
             {accounts.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-4 py-24 text-center">
+                <td colSpan={8} className="px-4 py-24 text-center">
                   <div className="flex flex-col items-center justify-center space-y-3">
                     <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[var(--bg-pane)] border border-[var(--border)] shadow-sm">
                       <svg className="h-6 w-6 text-[var(--text-muted)]" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" /></svg>
@@ -2439,6 +2441,11 @@ export default function Accounts() {
                       </div>
                     )}
                   </div>
+                </td>
+                <td className="px-3 py-2.5 font-mono text-xs text-[var(--text-muted)] align-top">
+                  {overview?.proxy_display
+                    ? <span className="block truncate" title={overview.proxy_display}>{overview.proxy_display}</span>
+                    : <span className="text-[var(--text-muted)]/50">直连</span>}
                 </td>
                 <td className="px-3 py-2.5 align-top">
                   {getCashierUrl(acc) ? (

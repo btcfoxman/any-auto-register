@@ -249,7 +249,7 @@ def get_low_quota_ranges():
 
 @router.get("/{account_id}")
 def get_account(account_id: int):
-    item = service.get_account(account_id)
+    item = service.get_account_public(account_id)
     if not item:
         raise HTTPException(404, "账号不存在")
     return item

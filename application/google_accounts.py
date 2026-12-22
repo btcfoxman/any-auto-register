@@ -24,6 +24,7 @@ from core.google_profile import (
     read_profile_meta,
     utcnow_iso,
 )
+from core.proxy_display import proxy_display_from_overview
 from domain.accounts import AccountCreateCommand, AccountUpdateCommand
 
 GOOGLE_PLATFORM = "google"
@@ -98,9 +99,11 @@ class GoogleAccountsService:
         data.pop("primary_token", None)
         data.pop("credentials", None)
         overview = dict(data.get("overview") or {})
+        overview["proxy_display"] = proxy_display_from_overview(overview)
         if overview.pop("google_proxy_url", ""):
             overview["google_proxy_set"] = True
-            data["overview"] = overview
+        overview.pop("proxy_url", None)
+        data["overview"] = overview
         return data
 
     def _config_for_account(
