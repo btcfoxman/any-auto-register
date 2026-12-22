@@ -947,7 +947,7 @@ SITE_PRESETS: dict[str, SitePreset] = {
     ),
     "elevenlabs": SitePreset(
         name="elevenlabs",
-        url="https://elevenlabs.io/",
+        url="https://elevenlabs.io/app/sign-in",
         signin_texts=("Sign in", "Log in", "Login", "Get started", "Sign up", "登录", "注册"),
         success_host="elevenlabs.io",
         cookie_domains=("elevenlabs.io",),
@@ -1052,8 +1052,12 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
                 page.wait_for_timeout(6000)
                 continue
             elif clicks == 0:
-                log_fn("CF 页未找到 Turnstile iframe（可能纯 JS 挑战），继续等待自愈…")
+                log_fn("CF 页未找到 Turnstile iframe（可能纯 JS 挑战），刷新页面重试…")
                 clicks = -1  # 只提示一次，后续仍尝试点击
+                try:
+                    page.reload(wait_until="domcontentloaded", timeout=30000)
+                except Exception:
+                    pass
                 page.wait_for_timeout(4000)
                 continue
         page.wait_for_timeout(2000)
@@ -1557,6 +1561,7 @@ def authorize_site(
                     if clicked_signin and time.time() - signin_clicked_at > 12:
                         clicked_signin = False
                         trace.append("signin_retry")
+                        log_fn(f"{preset.name} 未找到 Google 按钮，页面 {current_url[:80]} 文本: {text[:240]!r}")
                 # 点了 Google 却仍停在站点登录页（弹窗被拦/点击未生效）：重置重试
                 if clicked_google and not went_through_google and time.time() - google_clicked_at > 15:
                     clicked_google = False
