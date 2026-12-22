@@ -544,7 +544,7 @@ def test_local_solver_forwards_proxy_to_solver(monkeypatch):
 
     solver = LocalSolverCaptcha("http://localhost:8889", proxy_url="socks://127.0.0.1:20003")
 
-    assert solver.solve_turnstile("https://login.quickframe.com/u/login/identifier", "sitekey") == "tok_123"
+    assert solver.solve_turnstile("https://example.com/login/identifier", "sitekey") == "tok_123"
     assert calls[0]["params"]["proxy"] == "socks5://127.0.0.1:20003"
 
 

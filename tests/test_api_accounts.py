@@ -178,25 +178,25 @@ def test_downstream_batch_delete_accepts_bearer_app_password(client, monkeypatch
 def test_delete_platform_low_quota_accounts_uses_configurable_range(client):
     low = _create_account(
         client,
-        platform="lingya_qq",
+        platform="demo_platform",
         email="low@example.com",
         overview={"quota_balance": 72},
     ).json()
     nested = _create_account(
         client,
-        platform="lingya_qq",
+        platform="demo_platform",
         email="nested@example.com",
         overview={"quota": {"quota_balance": "1"}},
     ).json()
     zero = _create_account(
         client,
-        platform="lingya_qq",
+        platform="demo_platform",
         email="zero@example.com",
         overview={"quota_balance": 0},
     ).json()
     boundary = _create_account(
         client,
-        platform="lingya_qq",
+        platform="demo_platform",
         email="boundary@example.com",
         overview={"quota_balance": 73},
     ).json()
@@ -208,7 +208,7 @@ def test_delete_platform_low_quota_accounts_uses_configurable_range(client):
     ).json()
 
     resp = client.delete(
-        "/api/accounts/platform/lingya_qq/low-quota",
+        "/api/accounts/platform/demo_platform/low-quota",
         params={"min_exclusive": 0, "max_exclusive": 73},
     )
 
@@ -216,7 +216,7 @@ def test_delete_platform_low_quota_accounts_uses_configurable_range(client):
     data = resp.json()
     assert data["ok"] is True
     assert data["deleted"] == 2
-    assert data["platform"] == "lingya_qq"
+    assert data["platform"] == "demo_platform"
     assert data["min_exclusive"] == 0
     assert data["max_exclusive"] == 73
     assert {item["id"] for item in data["deleted_accounts"]} == {low["id"], nested["id"]}
@@ -279,9 +279,7 @@ def test_low_quota_ranges_endpoint_exposes_backend_defaults_and_updates(client):
 
     assert defaults_resp.status_code == 200
     defaults = defaults_resp.json()
-    assert defaults["defaults"]["lingya_qq"] == {"min_exclusive": 0, "max_exclusive": 73}
     assert defaults["defaults"]["freebeat"] == {"min_exclusive": -1, "max_exclusive": 80}
-    assert defaults["defaults"]["imgs_weryai"] == {"min_exclusive": 0, "max_exclusive": 1}
     assert defaults["fallback"] == {"min_exclusive": 0, "max_exclusive": 73}
 
     update_resp = client.put(
@@ -295,33 +293,36 @@ def test_low_quota_ranges_endpoint_exposes_backend_defaults_and_updates(client):
     assert updated["effective"]["freebeat"] == {"min_exclusive": 10, "max_exclusive": 20}
 
 
-def test_delete_imgs_weryai_low_quota_accounts_supports_decimal_balance(client):
+def test_delete_low_quota_accounts_supports_decimal_balance(client):
     low = _create_account(
         client,
-        platform="imgs_weryai",
-        email="wery-low@example.com",
+        platform="demo_platform",
+        email="demo-low@example.com",
         overview={"remaining_credits": 0.3},
     ).json()
     nested_string = _create_account(
         client,
-        platform="imgs_weryai",
-        email="wery-string@example.com",
+        platform="demo_platform",
+        email="demo-string@example.com",
         overview={"credits": {"total_credits": "0.8"}},
     ).json()
     zero = _create_account(
         client,
-        platform="imgs_weryai",
-        email="wery-zero@example.com",
+        platform="demo_platform",
+        email="demo-zero@example.com",
         overview={"remaining_credits": 0},
     ).json()
     boundary = _create_account(
         client,
-        platform="imgs_weryai",
-        email="wery-boundary@example.com",
+        platform="demo_platform",
+        email="demo-boundary@example.com",
         overview={"remaining_credits": 1},
     ).json()
 
-    resp = client.delete("/api/accounts/platform/imgs_weryai/low-quota")
+    resp = client.delete(
+        "/api/accounts/platform/demo_platform/low-quota",
+        params={"min_exclusive": 0, "max_exclusive": 1},
+    )
 
     assert resp.status_code == 200
     data = resp.json()
@@ -338,14 +339,14 @@ def test_delete_imgs_weryai_low_quota_accounts_supports_decimal_balance(client):
 
 def test_low_quota_range_update_accepts_decimal_values(client):
     update_resp = client.put(
-        "/api/accounts/platform/imgs_weryai/low-quota-range",
+        "/api/accounts/platform/demo_platform/low-quota-range",
         json={"min_exclusive": 0.1, "max_exclusive": 0.9},
     )
 
     assert update_resp.status_code == 200
     data = update_resp.json()
-    assert data["configured"]["imgs_weryai"] == {"min_exclusive": 0.1, "max_exclusive": 0.9}
-    assert data["effective"]["imgs_weryai"] == {"min_exclusive": 0.1, "max_exclusive": 0.9}
+    assert data["configured"]["demo_platform"] == {"min_exclusive": 0.1, "max_exclusive": 0.9}
+    assert data["effective"]["demo_platform"] == {"min_exclusive": 0.1, "max_exclusive": 0.9}
 
 
 def test_delete_platform_low_quota_accounts_uses_saved_range(client):
@@ -410,35 +411,6 @@ def test_account_stats(client):
     assert resp.status_code == 200
 
 
-def test_create_lingya_qq_account_expands_cookie_header(client):
-    resp = _create_account(
-        client,
-        platform="lingya_qq",
-        email="+8613800138000",
-        password="",
-        credentials={
-            "cookies": (
-                "v_vusession=session-cookie; v_vurefresh=refresh-cookie; "
-                "v_vuserid=vuid-cookie; vdevice_guid=device-cookie"
-            )
-        },
-    )
-
-    assert resp.status_code == 200
-    data = resp.json()
-    credentials = {
-        item["key"]: item["value"]
-        for item in data["credentials"]
-        if item.get("scope") == "platform"
-    }
-    assert data["user_id"] == "vuid-cookie"
-    assert data["primary_token"] == "session-cookie"
-    assert credentials["vusession"] == "session-cookie"
-    assert credentials["v_vusession"] == "session-cookie"
-    assert credentials["v_vurefresh"] == "refresh-cookie"
-    assert credentials["v_vuserid"] == "vuid-cookie"
-    assert credentials["vdevice_guid"] == "device-cookie"
-    assert "v_vusession=session-cookie" in credentials["cookies"]
 
 
 def test_export_kiro_go(client):

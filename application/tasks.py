@@ -22,7 +22,6 @@ from core.db import AccountModel, TaskEventModel, TaskLog, TaskModel, engine, sa
 from core.platform_accounts import build_platform_account
 from core.registry import get
 from infrastructure.platform_runtime import PlatformRuntime
-from platforms.lingya_qq.cookies import LINGYA_QQ_COOKIE_NAMES
 
 TASK_TYPE_REGISTER = "register"
 TASK_TYPE_ACCOUNT_CHECK = "account_check"
@@ -50,26 +49,12 @@ ACTIVE_TASK_STATUSES = {
     TASK_STATUS_CANCEL_REQUESTED,
 }
 ACTIVE_ACCOUNT_CHECK_LIFECYCLE_STATUSES = {"registered", "trial", "subscribed"}
-LINGYA_STATUS_LABELS = {
-    "signed": "已签到",
-    "already_signed": "今日已签到",
-    "not_available": "不可用",
-    "panel_unavailable": "签到面板不可用",
-    "disabled": "已关闭",
-    "skipped": "已跳过",
-    "succeeded": "成功",
-    "failed": "失败",
-}
-LINGYA_POST_PUBLISH_QUOTA_DELAY_SECONDS = 10
 
 _task_locks: dict[str, threading.Lock] = {}
 _task_locks_guard = threading.Lock()
 _register_task_create_lock = threading.Lock()
 
 
-def _lingya_status_label(value: Any) -> str:
-    text = str(value or "").strip()
-    return LINGYA_STATUS_LABELS.get(text, text)
 
 
 def _utcnow() -> datetime:
@@ -584,19 +569,6 @@ def _auto_push_any2api(task_logger: TaskLogger, account) -> None:
         task_logger.log(f"  [Any2API] 自动推送异常: {exc}", level="warning")
 
 
-def _auto_sync_lingya2api(task_logger: TaskLogger, account) -> None:
-    if getattr(account, "platform", "") != "lingya_qq":
-        return
-    try:
-        from core.lingya2api_sync import sync_account_to_lingya2api
-
-        result = sync_account_to_lingya2api(account, log_fn=task_logger.log)
-        if result:
-            task_logger.log("  [Lingya2API] LingYaQQ account synced")
-        else:
-            task_logger.log("  [Lingya2API] auto sync skipped or failed; check lingya2api_url/API key and previous warning logs", level="warning")
-    except Exception as exc:
-        task_logger.log(f"  [Lingya2API] auto sync error: {exc}", level="warning")
 
 
 def _auto_sync_higg2api(task_logger: TaskLogger, account) -> None:
@@ -641,59 +613,8 @@ def _auto_sync_freebeat2api(task_logger: TaskLogger, account) -> None:
         task_logger.log(f"  [Freebeat2API] auto sync error: {exc}", level="warning")
 
 
-def _auto_sync_quickframe2api(task_logger: TaskLogger, account) -> None:
-    if getattr(account, "platform", "") != "quickframe":
-        return
-    try:
-        from core.quickframe2api_sync import is_quickframe2api_configured, sync_account_to_quickframe2api
-
-        result = sync_account_to_quickframe2api(
-            account,
-            log_fn=task_logger.log,
-            heartbeat=True,
-            check=True,
-        )
-        if result:
-            task_logger.log("  [QuickFrame2API] QuickFrame account synced")
-        elif is_quickframe2api_configured():
-            task_logger.log(
-                "  [QuickFrame2API] auto sync skipped or failed; check quickframe2api_url/API key and previous warning logs",
-                level="warning",
-            )
-    except Exception as exc:
-        task_logger.log(f"  [QuickFrame2API] auto sync error: {exc}", level="warning")
 
 
-def _auto_sync_imgs2api(task_logger: TaskLogger, account) -> None:
-    if getattr(account, "platform", "") != "imgs_weryai":
-        return
-    try:
-        from core.imgs2api_sync import (
-            is_imgs2api_auto_sync_after_register_enabled,
-            is_imgs2api_configured,
-            sync_account_to_imgs2api,
-        )
-
-        if not is_imgs2api_auto_sync_after_register_enabled():
-            task_logger.log("  [Imgs2API] auto sync disabled by imgs2api_auto_sync_after_register=false")
-            return
-
-        result = sync_account_to_imgs2api(
-            account,
-            log_fn=task_logger.log,
-            heartbeat=True,
-            balance=True,
-            check=True,
-        )
-        if result:
-            task_logger.log("  [Imgs2API] ImgsWeryai account synced")
-        elif is_imgs2api_configured():
-            task_logger.log(
-                "  [Imgs2API] auto sync skipped or failed; check imgs2api_url/API key and previous warning logs",
-                level="warning",
-            )
-    except Exception as exc:
-        task_logger.log(f"  [Imgs2API] auto sync error: {exc}", level="warning")
 
 
 def _freebeat_has_sign_in_state(account) -> bool:
@@ -752,258 +673,14 @@ def _resolve_mailbox_provider_for_task(platform_name: str, extra: dict[str, Any]
     return str(ProviderSettingsRepository().get_default_provider_key("mailbox") or "").strip()
 
 
-def _merge_lingya_followup_data(account, data: dict[str, Any]) -> None:
-    extra = dict(getattr(account, "extra", {}) or {})
-    overview = dict(extra.get("account_overview") or {})
-    credential_keys = {
-        "cookies",
-        "cookie_header",
-        "vuid",
-        "vusession",
-        "vurefresh",
-        "vdevice_guid",
-        "v_main_login",
-        "video_appid",
-        "video_platform",
-        "vversion_platform",
-        "vusession_expire_timestamp",
-        "vusession_expire_in",
-        *LINGYA_QQ_COOKIE_NAMES,
-    }
-    for key in credential_keys:
-        if data.get(key) not in (None, ""):
-            extra[key] = data.get(key)
-    if data.get("vuid") not in (None, ""):
-        account.user_id = str(data.get("vuid"))
-    compact_keys = {
-        "daily_sign_in_status",
-        "daily_sign_in_at",
-        "daily_sign_signed",
-        "daily_sign_already_signed",
-        "last_publish_vid",
-        "last_publish_title",
-        "last_publish_status",
-        "last_publish_work_status",
-        "last_publish_at",
-        "last_publish_review_result",
-        "last_publish_initial_first_post_credit_granted",
-        "last_publish_first_post_credit_granted",
-        "last_publish_first_post_credit_text",
-        "publish_skipped",
-        "publish_skip_reason",
-        "nick",
-        "avatar",
-        "profile_updated",
-        "profile_update_error",
-        "quota_balance",
-        "quota_sum",
-    }
-    for key in compact_keys:
-        if data.get(key) not in (None, ""):
-            extra[key] = data.get(key)
-            overview[key] = data.get(key)
-    publish_config_keys = {
-        "lingya_qq_publish_source_url",
-        "lingya_qq_publish_source_timeout",
-        "lingya_qq_publish_source_retries",
-        "lingya_qq_publish_cover_url",
-        "lingya_qq_publish_creation_process_text",
-        "lingya_qq_publish_initial_delay",
-        "lingya_qq_publish_poll_interval",
-        "lingya_qq_publish_timeout",
-        "lingya_qq_publish_generation_timeout",
-        "lingya_qq_publish_generation_poll_interval",
-        "lingya_qq_publish_highlight_fallback_delay",
-        "lingya_qq_publish_credit_timeout",
-        "lingya_qq_publish_credit_poll_interval",
-        "lingya_qq_video_upload_service_id",
-    }
-    publish_config = {
-        key: data.get(key)
-        for key in publish_config_keys
-        if data.get(key) not in (None, "")
-    }
-    if publish_config:
-        legacy_extra = dict(overview.get("legacy_extra") or {})
-        legacy_extra.update(publish_config)
-        overview["legacy_extra"] = legacy_extra
-        extra.update(publish_config)
-    quota = {
-        "quota_balance": data.get("quota_balance"),
-        "quota_sum": data.get("quota_sum"),
-    }
-    if quota.get("quota_balance") not in (None, "") or quota.get("quota_sum") not in (None, ""):
-        extra["quota"] = quota
-    chips = list(overview.get("chips") or [])
-    if data.get("daily_sign_in_status"):
-        chips.append(f"签到 {_lingya_status_label(data.get('daily_sign_in_status'))}")
-    if data.get("last_publish_status"):
-        chips.append(f"发布 {_lingya_status_label(data.get('last_publish_status'))}")
-    if quota.get("quota_balance") not in (None, "") or quota.get("quota_sum") not in (None, ""):
-        chips.append(f"额度 {quota.get('quota_balance', '-')}/{quota.get('quota_sum', '-')}")
-    if chips:
-        seen: set[str] = set()
-        overview["chips"] = [chip for chip in chips if chip and not (chip in seen or seen.add(chip))]
-    extra["account_overview"] = overview
-    account.extra = extra
 
 
-def _lingya_post_publish_quota_delay(extra_cfg: dict[str, Any]) -> int:
-    value = _task_config_value(
-        extra_cfg,
-        "lingya_qq_publish_post_quota_delay",
-        LINGYA_POST_PUBLISH_QUOTA_DELAY_SECONDS,
-    )
-    return max(0, min(300, _int_config(value, LINGYA_POST_PUBLISH_QUOTA_DELAY_SECONDS)))
 
 
-def _refresh_lingya_quota_after_publish(*, platform, account, logger: "TaskLogger") -> bool:
-    try:
-        result = platform.execute_action(
-            "keepalive_sync",
-            account,
-            {
-                "force_refresh": "false",
-                "refresh_quota": "true",
-                "run_hello": "false",
-                "sync_lingya2api": "false",
-            },
-        )
-    except Exception as exc:
-        logger.log(f"  [LingYaQQ] 发布后额度刷新异常: {exc}", level="warning")
-        return False
-    if not result.get("ok"):
-        logger.log(f"  [LingYaQQ] 发布后额度刷新失败: {result.get('error')}", level="warning")
-        return False
-
-    data = dict(result.get("data") or {})
-    _merge_lingya_followup_data(account, data)
-    save_account(account)
-    return data.get("quota_balance") not in (None, "") or data.get("quota_sum") not in (None, "")
 
 
-def _auto_followup_lingya_qq_rewards(
-    *,
-    platform_name: str,
-    payload: dict[str, Any],
-    platform,
-    account,
-    logger: "TaskLogger",
-) -> None:
-    if platform_name != "lingya_qq" or getattr(account, "platform", "") != "lingya_qq":
-        return
-
-    def _target() -> None:
-        try:
-            _run_auto_followup_lingya_qq_rewards(
-                platform_name=platform_name,
-                payload=payload,
-                platform=platform,
-                account=account,
-                logger=logger,
-            )
-        except Exception as exc:
-            logger.log(f"  [LingYaQQ] async follow-up error: {exc}", level="warning")
-
-    threading.Thread(
-        target=_target,
-        daemon=True,
-        name=f"lingya-followup-{str(getattr(account, 'email', '') or 'account')[:24]}",
-    ).start()
-    logger.log("  [LingYaQQ] post-register follow-up queued in background")
 
 
-def _run_auto_followup_lingya_qq_rewards(
-    *,
-    platform_name: str,
-    payload: dict[str, Any],
-    platform,
-    account,
-    logger: "TaskLogger",
-) -> None:
-    if platform_name != "lingya_qq" or getattr(account, "platform", "") != "lingya_qq":
-        return
-    if not hasattr(platform, "execute_action"):
-        return
-    extra_cfg = dict(payload.get("extra") or {})
-    publish_source_url = str(_task_config_value(extra_cfg, "lingya_qq_publish_source_url", "") or "").strip()
-    publish_required = _bool_config(_task_config_value(extra_cfg, "lingya_qq_publish_required", False), False)
-    daily_sign_enabled = _bool_config(_task_config_value(extra_cfg, "lingya_qq_daily_sign_in_enabled", True), True)
-
-    if not daily_sign_enabled:
-        logger.log("  [LingYaQQ] 签到功能已关闭")
-    elif _bool_config(_task_config_value(extra_cfg, "lingya_qq_auto_daily_sign_in", True), True):
-        try:
-            logger.log("  [LingYaQQ] 执行每日签到")
-            result = platform.execute_action("daily_sign_in", account, {"_cancel_check": logger.is_cancel_requested})
-            if result.get("ok"):
-                _merge_lingya_followup_data(account, dict(result.get("data") or {}))
-                save_account(account)
-            else:
-                logger.log(f"  [LingYaQQ] 签到跳过或失败: {result.get('error')}", level="warning")
-        except Exception as exc:
-            logger.log(f"  [LingYaQQ] 签到异常: {exc}", level="warning")
-
-    try:
-        should_publish = _bool_config(
-            _task_config_value(extra_cfg, "lingya_qq_auto_publish_after_register", bool(publish_source_url)),
-            bool(publish_source_url),
-        )
-        if not should_publish:
-            return
-        if not publish_source_url:
-            message = "LingYaQQ 发布内容接口未配置"
-            if publish_required:
-                raise RuntimeError(message)
-            logger.log(f"  [LingYaQQ] 发布已跳过: {message}", level="warning")
-            return
-
-        logger.log("  [LingYaQQ] 登录/注册后发布一个作品")
-        result = platform.execute_action(
-            "publish_work",
-            account,
-            {
-                "source_url": publish_source_url,
-                "initial_delay": _task_config_value(extra_cfg, "lingya_qq_publish_initial_delay", 600),
-                "poll_interval": _task_config_value(extra_cfg, "lingya_qq_publish_poll_interval", 60),
-                "timeout": _task_config_value(extra_cfg, "lingya_qq_publish_timeout", 7200),
-                "generation_timeout": _task_config_value(extra_cfg, "lingya_qq_publish_generation_timeout", 600),
-                "generation_poll_interval": _task_config_value(extra_cfg, "lingya_qq_publish_generation_poll_interval", 5),
-                "highlight_fallback_delay": _task_config_value(
-                    extra_cfg,
-                    "lingya_qq_publish_highlight_fallback_delay",
-                    30,
-                ),
-                "credit_timeout": _task_config_value(extra_cfg, "lingya_qq_publish_credit_timeout", 1800),
-                "credit_poll_interval": _task_config_value(extra_cfg, "lingya_qq_publish_credit_poll_interval", 30),
-                "_cancel_check": logger.is_cancel_requested,
-            },
-        )
-        if result.get("ok"):
-            _merge_lingya_followup_data(account, dict(result.get("data") or {}))
-            save_account(account)
-            post_quota_delay = _lingya_post_publish_quota_delay(extra_cfg)
-            if post_quota_delay > 0:
-                logger.log(f"  [LingYaQQ] 发布完成，等待 {post_quota_delay} 秒后刷新额度")
-                time.sleep(post_quota_delay)
-            if logger.is_cancel_requested():
-                logger.log("  [LingYaQQ] 发布后额度刷新已取消", level="warning")
-                return
-            if _refresh_lingya_quota_after_publish(platform=platform, account=account, logger=logger):
-                logger.log("  [LingYaQQ] 发布完成并已刷新额度")
-            else:
-                logger.log("  [LingYaQQ] 发布完成，额度刷新未返回新额度，继续同步下游", level="warning")
-            logger.log("  [Lingya2API] 发布完成后再次同步 LingYaQQ 账号")
-            _auto_sync_lingya2api(logger, account)
-        else:
-            message = str(result.get("error") or "LingYaQQ 发布失败")
-            if publish_required:
-                raise RuntimeError(message)
-            logger.log(f"  [LingYaQQ] 发布失败: {message}", level="warning")
-    except Exception as exc:
-        if publish_required:
-            raise
-        logger.log(f"  [LingYaQQ] 后续自动化异常: {exc}", level="warning")
 
 
 def _auto_upload_cpa(task_logger: TaskLogger, account) -> None:
@@ -1206,7 +883,6 @@ def _looks_like_mailbox_delivery_error(error: Any) -> bool:
             "cloud mail verification code wait timed out",
             "cloud mail verification link wait timed out",
             "获取 freebeat 邮箱验证码超时",
-            "获取 quickframe 邮箱验证码超时",
             "邮箱验证码等待超时",
             "邮箱验证码超时",
         )
@@ -1429,11 +1105,8 @@ def _execute_register_task(payload: dict[str, Any], logger: TaskLogger) -> None:
             if saved_account_id:
                 save_mode = "updated existing" if existing_account_id else "created"
                 logger.log(f"  [Accounts] saved account id={saved_account_id} ({save_mode})")
-            _auto_sync_lingya2api(logger, account)
             _auto_sync_higg2api(logger, account)
             _auto_sync_freebeat2api(logger, account)
-            _auto_sync_quickframe2api(logger, account)
-            _auto_sync_imgs2api(logger, account)
             _auto_followup_windsurf_payment(
                 platform_name=platform_name,
                 payload=payload,
@@ -1446,13 +1119,6 @@ def _execute_register_task(payload: dict[str, Any], logger: TaskLogger) -> None:
             logger.record_success()
             logger.log(f"✓ 注册成功: {account.email}")
             _save_task_log(platform_name, account.email, "success")
-            _auto_followup_lingya_qq_rewards(
-                platform_name=platform_name,
-                payload=payload,
-                platform=platform,
-                account=account,
-                logger=logger,
-            )
             _auto_upload_cpa(logger, account)
             _auto_push_any2api(logger, account)
             extra = dict(account.extra or {})
@@ -1551,11 +1217,8 @@ def _execute_register_task(payload: dict[str, Any], logger: TaskLogger) -> None:
                 if saved_account_id:
                     save_mode = "updated existing" if existing_account_id else "created"
                     logger.log(f"  [Accounts] saved account id={saved_account_id} ({save_mode})")
-                _auto_sync_lingya2api(logger, account)
                 _auto_sync_higg2api(logger, account)
                 _auto_sync_freebeat2api(logger, account)
-                _auto_sync_quickframe2api(logger, account)
-                _auto_sync_imgs2api(logger, account)
                 _auto_followup_windsurf_payment(
                     platform_name=platform_name,
                     payload=payload,
@@ -1568,13 +1231,6 @@ def _execute_register_task(payload: dict[str, Any], logger: TaskLogger) -> None:
                 logger.record_success()
                 logger.log(f"✓ 注册成功: {account.email}")
                 _save_task_log(platform_name, account.email, "success")
-                _auto_followup_lingya_qq_rewards(
-                    platform_name=platform_name,
-                    payload=payload,
-                    platform=platform,
-                    account=account,
-                    logger=logger,
-                )
                 _auto_upload_cpa(logger, account)
                 _auto_push_any2api(logger, account)
                 account_extra = dict(account.extra or {})
@@ -1792,8 +1448,6 @@ def _execute_account_check_all_task(payload: dict[str, Any], logger: TaskLogger)
 def _is_active_account_check_target(graph: dict[str, Any], *, platform: str = "") -> bool:
     overview = graph.get("overview") or {}
     lifecycle = str(graph.get("lifecycle_status") or overview.get("lifecycle_status") or "registered")
-    if platform == "lingya_qq":
-        return lifecycle != "expired"
     if lifecycle not in ACTIVE_ACCOUNT_CHECK_LIFECYCLE_STATUSES:
         return False
     validity = str(graph.get("validity_status") or overview.get("validity_status") or "").lower()

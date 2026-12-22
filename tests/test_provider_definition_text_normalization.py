@@ -1,4 +1,4 @@
-from infrastructure.provider_definitions_repository import _normalize_seed_text
+﻿from infrastructure.provider_definitions_repository import _normalize_seed_text
 
 
 def _windows_mojibake(value: str) -> str:
@@ -15,7 +15,7 @@ def test_provider_seed_text_normalizes_mojibake():
     description = "HeroSMS \u63a5\u7801\u5e73\u53f0\uff0c\u652f\u6301\u53f7\u7801\u590d\u7528\u548c\u81ea\u52a8\u91cd\u53d1"
     hint = (
         "\u53d6\u7801\u5fc5\u987b\u6309\u77ed\u4fe1\u5173\u952e\u8bcd\u8fc7\u6ee4"
-        "\uff1bLingYaQQ \u53ef\u586b\u201c\u817e\u8baf\u201d"
+        "\uff1b\u53ef\u586b\u201c\u817e\u8baf\u201d"
     )
     seed = {
         "description": _windows_mojibake(description),

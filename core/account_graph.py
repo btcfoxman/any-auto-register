@@ -15,7 +15,6 @@ from core.db import (
     ProviderAccountModel,
     ProviderResourceModel,
 )
-from platforms.lingya_qq.cookies import LINGYA_QQ_COOKIE_CREDENTIAL_TYPES
 
 
 PLATFORM_CREDENTIAL_TYPES: dict[str, str] = {
@@ -57,17 +56,10 @@ PLATFORM_CREDENTIAL_TYPES: dict[str, str] = {
     "authToken": "token",
     "cookies": "cookie",
     "cookie": "cookie",
-    "weryai_cookies": "cookie",
-    "weryai_cookie_header": "cookie",
     "api_key": "secret",
     "wos_session": "token",
     "sso": "cookie",
     "sso_rw": "cookie",
-    "vusession": "token",
-    "vurefresh": "token",
-    "vuid": "identifier",
-    "vdevice_guid": "identifier",
-    **LINGYA_QQ_COOKIE_CREDENTIAL_TYPES,
 }
 
 PRIMARY_TOKEN_WRITE_KEYS: dict[str, str] = {
@@ -77,10 +69,7 @@ PRIMARY_TOKEN_WRITE_KEYS: dict[str, str] = {
     "trae": "legacy_token",
     "blink": "firebase_refresh_token",
     "openblocklabs": "wos_session",
-    "lingya_qq": "vusession",
     "freebeat": "access_token",
-    "quickframe": "access_token",
-    "imgs_weryai": "access_token",
 }
 
 NON_LEGACY_EXTRA_KEYS = {

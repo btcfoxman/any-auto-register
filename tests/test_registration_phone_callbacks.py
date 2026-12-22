@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from types import SimpleNamespace
 
@@ -90,8 +90,8 @@ def test_phone_callback_does_not_inherit_platform_proxy(monkeypatch):
     monkeypatch.setattr(helpers_module, "create_phone_callbacks", fake_create_phone_callbacks)
 
     ctx = RegistrationContext(
-        platform_name="lingya_qq",
-        platform_display_name="LingYaQQ",
+        platform_name="demo_platform",
+        platform_display_name="Demo",
         platform=SimpleNamespace(mailbox=None),
         identity=SimpleNamespace(email="", has_mailbox=False, identity_provider="phone"),
         config=RegisterConfig(
@@ -108,7 +108,7 @@ def test_phone_callback_does_not_inherit_platform_proxy(monkeypatch):
         log_fn=lambda message: None,
     )
 
-    callback, cleanup = helpers_module.build_phone_callbacks(ctx, service="lingya_qq")
+    callback, cleanup = helpers_module.build_phone_callbacks(ctx, service="demo_platform")
 
     assert callable(callback)
     assert callable(cleanup)

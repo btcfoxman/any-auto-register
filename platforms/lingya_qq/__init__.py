@@ -1,2 +1,0 @@
-﻿"""LingYaQQ (Lingya) platform package."""
-

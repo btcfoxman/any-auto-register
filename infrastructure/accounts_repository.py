@@ -92,29 +92,12 @@ def _build_credential_updates(
     primary_token: str = "",
 ) -> dict | None:
     updates = dict(credentials or {})
-    if platform == "lingya_qq":
-        try:
-            from platforms.lingya_qq.cookies import build_lingya_qq_account_fields
-
-            source = dict(updates)
-            if primary_token and "vusession" not in source:
-                source["vusession"] = primary_token
-            updates.update(build_lingya_qq_account_fields(source))
-        except Exception:
-            pass
     return updates or None
 
 
 def _derive_user_id_from_credentials(platform: str, user_id: str, credentials: dict | None) -> str:
     if str(user_id or "").strip():
         return str(user_id or "").strip()
-    if platform != "lingya_qq":
-        return ""
-    source = dict(credentials or {})
-    for key in ("vuid", "v_vuserid", "vuserid", "vqq_vuserid"):
-        value = str(source.get(key) or "").strip()
-        if value:
-            return value
     return ""
 
 

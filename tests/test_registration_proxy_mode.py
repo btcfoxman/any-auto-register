@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import threading
 
@@ -40,23 +40,21 @@ def _patch_register_task_common(monkeypatch, saved: list[Account], resolved: lis
     class FakePlatform:
         def register(self, email=None, password=None):
             return Account(
-                platform="lingya_qq",
+                platform="demo_platform",
                 email="+8613800138000",
                 password="",
-                user_id="vuid",
+                user_id="demo-user",
                 token="session",
                 status=AccountStatus.REGISTERED,
-                extra={"cookies": "v_vusession=session; v_vuserid=vuid; vdevice_guid=device"},
+                extra={"cookies": "session=demo"},
             )
 
     monkeypatch.setattr(tasks, "get", lambda platform_name: object())
     monkeypatch.setattr(tasks, "_resolve_sms_provider_for_task", lambda extra: ("", {}))
     monkeypatch.setattr(tasks, "save_account", lambda account: saved.append(account))
     monkeypatch.setattr(tasks, "_auto_followup_windsurf_payment", lambda **kwargs: None)
-    monkeypatch.setattr(tasks, "_auto_followup_lingya_qq_rewards", lambda **kwargs: None)
     monkeypatch.setattr(tasks, "_auto_upload_cpa", lambda logger, account: None)
     monkeypatch.setattr(tasks, "_auto_push_any2api", lambda logger, account: None)
-    monkeypatch.setattr(tasks, "_auto_sync_lingya2api", lambda logger, account: None)
 
     def fake_build_platform_instance(platform_name, payload, logger, resolved_proxy=None, shared_mailbox=None):
         resolved.append(resolved_proxy)
@@ -74,7 +72,7 @@ def test_register_task_does_not_use_proxy_pool_by_default(monkeypatch):
     logger = _Logger()
     tasks._execute_register_task(
         {
-            "platform": "lingya_qq",
+            "platform": "demo_platform",
             "count": 1,
             "concurrency": 1,
             "executor_type": "manual_assisted",
@@ -100,7 +98,7 @@ def test_register_task_can_use_proxy_pool_and_persists_resolved_proxy(monkeypatc
     logger = _Logger()
     tasks._execute_register_task(
         {
-            "platform": "lingya_qq",
+            "platform": "demo_platform",
             "count": 1,
             "concurrency": 1,
             "executor_type": "manual_assisted",
@@ -192,7 +190,7 @@ def test_register_task_normalizes_socks_proxy_alias(monkeypatch):
     logger = _Logger()
     tasks._execute_register_task(
         {
-            "platform": "lingya_qq",
+            "platform": "demo_platform",
             "count": 1,
             "concurrency": 1,
             "executor_type": "manual_assisted",
@@ -233,7 +231,7 @@ def test_register_task_uses_primary_proxy_candidate_lazily(monkeypatch):
     logger = _Logger()
     tasks._execute_register_task(
         {
-            "platform": "lingya_qq",
+            "platform": "demo_platform",
             "count": 1,
             "concurrency": 1,
             "executor_type": "manual_assisted",
@@ -265,23 +263,21 @@ def test_register_task_balances_proxy_pool_across_parallel_workers(monkeypatch):
                 email_index["value"] += 1
                 suffix = email_index["value"]
             return Account(
-                platform="lingya_qq",
+                platform="demo_platform",
                 email=f"+86138001380{suffix:02d}",
                 password="",
                 user_id=f"vuid-{suffix}",
                 token="session",
                 status=AccountStatus.REGISTERED,
-                extra={"cookies": "v_vusession=session; v_vuserid=vuid; vdevice_guid=device"},
+                extra={"cookies": "session=demo"},
             )
 
     monkeypatch.setattr(tasks, "get", lambda platform_name: object())
     monkeypatch.setattr(tasks, "_resolve_sms_provider_for_task", lambda extra: ("", {}))
     monkeypatch.setattr(tasks, "save_account", lambda account: saved.append(account))
     monkeypatch.setattr(tasks, "_auto_followup_windsurf_payment", lambda **kwargs: None)
-    monkeypatch.setattr(tasks, "_auto_followup_lingya_qq_rewards", lambda **kwargs: None)
     monkeypatch.setattr(tasks, "_auto_upload_cpa", lambda logger, account: None)
     monkeypatch.setattr(tasks, "_auto_push_any2api", lambda logger, account: None)
-    monkeypatch.setattr(tasks, "_auto_sync_lingya2api", lambda logger, account: None)
     monkeypatch.setattr(tasks, "_existing_account_id", lambda platform, email: 0)
 
     def fake_build_platform_instance(platform_name, payload, logger, resolved_proxy=None, shared_mailbox=None):
@@ -312,7 +308,7 @@ def test_register_task_balances_proxy_pool_across_parallel_workers(monkeypatch):
     logger = _Logger()
     tasks._execute_register_task(
         {
-            "platform": "lingya_qq",
+            "platform": "demo_platform",
             "count": 4,
             "concurrency": 4,
             "executor_type": "manual_assisted",
@@ -432,10 +428,8 @@ def test_freebeat_register_falls_back_direct_after_proxy_network_failure(monkeyp
     monkeypatch.setattr(tasks, "_resolve_sms_provider_for_task", lambda extra: ("", {}))
     monkeypatch.setattr(tasks, "save_account", lambda account: saved.append(account))
     monkeypatch.setattr(tasks, "_auto_followup_windsurf_payment", lambda **kwargs: None)
-    monkeypatch.setattr(tasks, "_auto_followup_lingya_qq_rewards", lambda **kwargs: None)
     monkeypatch.setattr(tasks, "_auto_upload_cpa", lambda logger, account: None)
     monkeypatch.setattr(tasks, "_auto_push_any2api", lambda logger, account: None)
-    monkeypatch.setattr(tasks, "_auto_sync_lingya2api", lambda logger, account: None)
     monkeypatch.setattr(tasks, "_auto_sync_freebeat2api", lambda logger, account: None)
     monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": "socks5://xray:20005")
     monkeypatch.setattr("core.proxy_pool.proxy_pool.report_success", lambda url: events.append(("success", url)))

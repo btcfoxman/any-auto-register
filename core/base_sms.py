@@ -128,7 +128,6 @@ SMS_ACTIVATE_SERVICES = {
     "google": "go",
     "microsoft": "mg",
     "qq": "qq",
-    "lingya_qq": "qq",
     "default": "ot",
 }
 
@@ -1098,7 +1097,6 @@ UOMSG_DEFAULT_BASE_URL = "http://api.uomsg.com/zc/data.php"
 EOMSG_DEFAULT_BASE_URL = "http://api.eomsg.com/zc/data.php"
 UOMSG_SERVICE_KEYWORDS = {
     "qq": "腾讯",
-    "lingya_qq": "腾讯",
     "default": "",
 }
 

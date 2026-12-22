@@ -33,7 +33,7 @@ def test_twocaptcha_solves_recaptcha(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
 
     token = TwoCaptcha("sk-test").solve_recaptcha(
-        "https://login.quickframe.com/u/login/identifier",
+        "https://example.com/login/identifier",
         "6LcSiteKey",
         enterprise=True,
         action="login",
@@ -63,7 +63,7 @@ def test_yescaptcha_solves_recaptcha(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
 
     token = YesCaptcha("sk-test").solve_recaptcha(
-        "https://login.quickframe.com/u/login/identifier",
+        "https://example.com/login/identifier",
         "6LcSiteKey",
         enterprise=True,
         action="login",
@@ -72,6 +72,6 @@ def test_yescaptcha_solves_recaptcha(monkeypatch):
     assert token == "recaptcha-token-123"
     task = calls[0]["json"]["task"]
     assert task["type"] == "RecaptchaV2EnterpriseTaskProxyless"
-    assert task["websiteURL"] == "https://login.quickframe.com/u/login/identifier"
+    assert task["websiteURL"] == "https://example.com/login/identifier"
     assert task["websiteKey"] == "6LcSiteKey"
     assert task["pageAction"] == "login"

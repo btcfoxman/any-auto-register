@@ -1,1 +1,0 @@
-"""QuickFrame platform package."""

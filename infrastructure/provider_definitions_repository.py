@@ -446,7 +446,7 @@ _BUILTIN_DEFINITIONS: list[dict] = [
         "auth_modes": [{"value": "token", "label": "API Token"}],
         "fields": [
             {"key": "uomsg_token", "label": "API Token", "secret": True, "category": "auth"},
-            {"key": "uomsg_keyword", "label": "短信关键词", "placeholder": "腾讯", "category": "identity", "hint": "取码必须按短信关键词过滤；LingYaQQ 可填“腾讯”或实际短信签名里的关键词。"},
+            {"key": "uomsg_keyword", "label": "短信关键词", "placeholder": "腾讯", "category": "identity", "hint": "取码必须按短信关键词过滤；可填“腾讯”或实际短信签名里的关键词。"},
             {"key": "uomsg_province", "label": "省份（可选）", "placeholder": "广东", "category": "connection"},
             {
                 "key": "uomsg_card_type",
@@ -475,7 +475,7 @@ _BUILTIN_DEFINITIONS: list[dict] = [
         "auth_modes": [{"value": "token", "label": "API Token"}],
         "fields": [
             {"key": "eomsg_token", "label": "API Token", "secret": True, "category": "auth"},
-            {"key": "eomsg_keyword", "label": "短信关键词", "placeholder": "腾讯", "category": "identity", "hint": "取码必须按短信关键词过滤；LingYaQQ 可填“腾讯”或实际短信签名里的关键词。"},
+            {"key": "eomsg_keyword", "label": "短信关键词", "placeholder": "腾讯", "category": "identity", "hint": "取码必须按短信关键词过滤；可填“腾讯”或实际短信签名里的关键词。"},
             {"key": "eomsg_province", "label": "省份（可选）", "placeholder": "广东", "category": "connection"},
             {
                 "key": "eomsg_card_type",

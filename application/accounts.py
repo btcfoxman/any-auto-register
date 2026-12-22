@@ -32,9 +32,7 @@ QuotaNumber: TypeAlias = int | float
 
 
 LOW_QUOTA_DELETE_DEFAULT_RANGES: dict[str, tuple[QuotaNumber, QuotaNumber]] = {
-    "lingya_qq": (0, 73),
     "freebeat": (-1, 80),
-    "imgs_weryai": (0, 1),
 }
 LOW_QUOTA_DELETE_CONFIG_KEY = "account_low_quota_delete_ranges"
 FALLBACK_LOW_QUOTA_DELETE_RANGE = (0, 73)

@@ -39,12 +39,7 @@ const STATUS_LABEL: Record<string, string> = {
   skipped: '已跳过',
 }
 
-const ACTION_LABEL: Record<string, string> = {
-  'LingYaQQ keepalive + sync': 'LingYaQQ 保活并同步',
-  'Sync to lingya2api': '同步到 lingya2api',
-  'LingYaQQ daily sign-in': 'LingYaQQ 每日签到',
-  'LingYaQQ publish work': 'LingYaQQ 发布作品',
-}
+const ACTION_LABEL: Record<string, string> = {}
 
 function statusLabel(status: any) {
   const raw = String(status || '').trim()
@@ -260,23 +255,7 @@ async function loadPlatformActions(platform: string, options?: { force?: boolean
 }
 
 const ACTION_PARAM_STORAGE_PREFIX = 'any-auto-register:action-params'
-const ACTION_PARAM_DEFAULT_KEYS: Record<string, Record<string, string>> = {
-  publish_work: {
-    source_url: 'lingya_qq_publish_source_url',
-    source_timeout: 'lingya_qq_publish_source_timeout',
-    source_retries: 'lingya_qq_publish_source_retries',
-    upload_service_id: 'lingya_qq_video_upload_service_id',
-    creation_process_text: 'lingya_qq_publish_creation_process_text',
-    credit_timeout: 'lingya_qq_publish_credit_timeout',
-    credit_poll_interval: 'lingya_qq_publish_credit_poll_interval',
-    initial_delay: 'lingya_qq_publish_initial_delay',
-    poll_interval: 'lingya_qq_publish_poll_interval',
-    timeout: 'lingya_qq_publish_timeout',
-    generation_timeout: 'lingya_qq_publish_generation_timeout',
-    generation_poll_interval: 'lingya_qq_publish_generation_poll_interval',
-    highlight_fallback_delay: 'lingya_qq_publish_highlight_fallback_delay',
-  },
-}
+const ACTION_PARAM_DEFAULT_KEYS: Record<string, Record<string, string>> = {}
 
 function actionParamStorageKey(platform: string, actionId: string) {
   return `${ACTION_PARAM_STORAGE_PREFIX}:${platform || 'unknown'}:${actionId || 'unknown'}`
@@ -680,7 +659,7 @@ function RegisterModal({
                   </label>
                   {selection.identityProvider === 'manual_phone' ? (
                     <div className="mt-2 text-xs text-amber-300">
-                      LingYaQQ 手动打开浏览器发短信时，也需要让该浏览器使用任务日志里的同一个代理。
+                      手动打开浏览器发短信时，也需要让该浏览器使用任务日志里的同一个代理。
                     </div>
                   ) : null}
                 </div>

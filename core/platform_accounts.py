@@ -17,10 +17,7 @@ PLATFORM_TOKEN_KEY_PRIORITY: dict[str, list[str]] = {
     "trae": ["legacy_token", "access_token", "accessToken"],
     "blink": ["firebase_refresh_token", "legacy_token", "refresh_token", "access_token", "session_token"],
     "windsurf": ["session_token", "sessionToken", "legacy_token", "auth_token", "authToken"],
-    "lingya_qq": ["vusession", "v_vusession", "vqq_vusession", "legacy_token", "vurefresh", "v_vurefresh"],
     "freebeat": ["access_token", "accessToken", "legacy_token", "device_token", "deviceToken"],
-    "quickframe": ["access_token", "accessToken", "quickframe_access_token", "legacy_token"],
-    "imgs_weryai": ["access_token", "authorization", "accessToken", "legacy_token"],
     "higg": ["clerk_jwt", "token", "legacy_token"],
 }
 
