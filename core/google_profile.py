@@ -622,7 +622,7 @@ def _click_text(page, texts: tuple[str, ...], *, timeout_ms: int = 2500) -> str:
                     if not locator.is_visible():
                         continue
                     label = (locator.inner_text(timeout=800) or "").strip()
-                    if len(label) > 40:
+                    if len(label) > 40 or "skip to content" in label.lower():
                         continue
                     locator.click(timeout=timeout_ms)
                     page.wait_for_timeout(900)
@@ -648,9 +648,14 @@ def _click_button_text(page, texts: tuple[str, ...]) -> str:
             pass
     for text in texts:
         try:
-            locator = page.locator(f'button:has-text("{text}"), [role="button"]:has-text("{text}")').first
-            if locator.count() and locator.is_visible():
+            matches = page.locator(f'button:has-text("{text}"), [role="button"]:has-text("{text}")')
+            for index in range(min(matches.count(), 6)):
+                locator = matches.nth(index)
+                if not locator.is_visible():
+                    continue
                 label = (locator.inner_text(timeout=1000) or "").strip()
+                if "skip to content" in label.lower():
+                    continue
                 if len(label) <= 40 and text.lower() in label.lower():
                     locator.click(timeout=3000)
                     page.wait_for_timeout(1200)
@@ -1531,8 +1536,30 @@ _ONBOARDING_PERSONAL_CHOICES = (
 )
 # 付费计划/营销类选项绝不选（跳过付费、不勾营销）
 _ONBOARDING_AVOID_MARKERS = (
-    "upgrade", "subscribe", "paid", "premium", "pro plan", "business", "enterprise",
-    "marketing", "newsletter", "promotional", "付费", "订阅", "营销",
+    "upgrade", "upgrade now", "subscribe", "subscribe now", "select plan",
+    "choose plan", "choose your plan", "explore all plans", "checkout",
+    "start trial", "free trial", "paid", "premium", "pro plan", "business",
+    "enterprise", "billing", "marketing", "newsletter", "promotional",
+    "付费", "订阅", "营销", "选择计划", "立即升级",
+)
+# 订阅计划页只点跳过/免费入口，绝不点 Select plan / Subscribe 进结账
+_PLAN_SKIP_TEXTS = (
+    "Skip", "Skip for now", "Continue with free", "Continue for free",
+    "Free plan", "Stay on free", "Explore later", "Maybe later", "Not now",
+    "跳过", "稍后再说", "继续免费使用",
+)
+_PLAN_PAGE_MARKERS = (
+    "select plan", "explore all plans", "choose your plan", "choose a plan",
+    "subscription plan", "upgrade now", "start trial", "选择计划", "订阅计划",
+)
+# 18+/同意类复选框（营销勾选绝不勾）
+_CHECKBOX_CONFIRM_MARKERS = (
+    "18 years", "18 or older", "age of 18", "legal majority", "i confirm",
+    "confirm you", "i agree", "agree to", "terms", "consent", "确认", "同意", "已满18",
+)
+_CHECKBOX_EXCLUDE_MARKERS = (
+    "marketing", "newsletter", "promotional", "offers", "updates by email",
+    "营销", "推广", "订阅资讯",
 )
 _ONBOARDING_NEXT_TEXTS = (
     "Continue", "Next", "Submit", "Get started", "Start creating", "Finish", "Done",
@@ -1540,10 +1567,55 @@ _ONBOARDING_NEXT_TEXTS = (
 )
 
 
+def is_onboarding_url(url: str) -> bool:
+    path = urlparse(str(url or "")).path.lower()
+    return any(part in path for part in ("/onboarding", "/welcome", "/setup", "/get-started"))
+
+
+def is_functional_app_page(url: str, text: str = "") -> bool:
+    """功能页（如 ElevenLabs /app/home）：会话确立即可报成功，不当引导处理。"""
+    path = urlparse(str(url or "")).path.lower().rstrip("/") or "/"
+    if is_onboarding_url(url) or is_auth_callback_url(url):
+        return False
+    if any(part in path for part in ("/sign-in", "/signin", "/login", "/pricing", "/plans", "/checkout")):
+        return False
+    return path == "/app" or path.startswith("/app/")
+
+
+def is_plan_page_text(text: str) -> bool:
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in _PLAN_PAGE_MARKERS)
+
+
+def is_avoid_onboarding_option(text: str) -> bool:
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in _ONBOARDING_AVOID_MARKERS)
+
+
+def choose_plan_skip(options: list[str]) -> str:
+    """计划页从可见选项里挑跳过/免费入口（纯函数）；没有返回空，绝不选付费。"""
+    normalized = {" ".join(str(o or "").split()).lower(): str(o or "").strip() for o in options or []}
+    for text in _PLAN_SKIP_TEXTS:
+        if text.lower() in normalized:
+            return normalized[text.lower()]
+    return ""
+
+
+def should_check_onboarding_checkbox(label: str, checked: bool = False) -> bool:
+    """18+/同意类未勾复选框才勾（纯函数）；营销类绝不勾。"""
+    if checked:
+        return False
+    lowered = " ".join(str(label or "").split()).lower()
+    if not lowered or any(m in lowered for m in _CHECKBOX_EXCLUDE_MARKERS):
+        return False
+    return any(m in lowered for m in _CHECKBOX_CONFIRM_MARKERS)
+
+
 def is_onboarding_page(url: str, text: str) -> bool:
-    lowered_url = str(url or "").lower()
-    if any(part in lowered_url for part in ("/onboarding", "/welcome", "/setup", "/get-started")):
+    if is_onboarding_url(url):
         return True
+    if is_functional_app_page(url, text):
+        return False
     lowered = str(text or "").lower()
     return any(marker in lowered for marker in _ONBOARDING_MARKERS)
 
@@ -1562,6 +1634,8 @@ def onboarding_next_matches(label: str, texts: tuple[str, ...] = _ONBOARDING_NEX
     容忍图标与多行（"Continue\n→"、"Continue "）。返回命中的标准文本。"""
     normalized = " ".join(str(label or "").split()).strip(" →›»·|")
     if not normalized or len(normalized) > 40:
+        return ""
+    if normalized.lower().startswith(("skip to content", "skip navigation", "skip to main")):
         return ""
     for text in sorted(texts, key=len, reverse=True):
         if normalized.lower() == text.lower() or normalized.lower().startswith(text.lower() + " "):
@@ -1654,16 +1728,92 @@ def _onboarding_options(page) -> list[str]:
         return []
 
 
+def _check_onboarding_checkboxes(page, log_fn) -> list[str]:
+    """勾选 18+/同意类未勾复选框（如 ElevenLabs 资料页年龄确认）。
+
+    不勾 Continue 会被红字拦截反复失败；营销类由纯函数排除。
+    """
+    try:
+        candidates = page.evaluate(
+            """() => {
+              const els = [...document.querySelectorAll('input[type="checkbox"],[role="checkbox"]')];
+              window.__aarCheckboxes = els;
+              return els.map((el, index) => {
+                const r = el.getBoundingClientRect();
+                let label = el.getAttribute('aria-label') || '';
+                if (!label && el.id) {
+                  const lab = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                  if (lab) label = lab.innerText || '';
+                }
+                if (!label) {
+                  const wrap = el.closest('label');
+                  if (wrap) label = wrap.innerText || '';
+                }
+                if (!label && el.nextElementSibling) label = el.nextElementSibling.innerText || '';
+                if (!label && el.parentElement) label = el.parentElement.innerText || '';
+                const checked = !!(el.checked || el.getAttribute('aria-checked') === 'true'
+                  || el.getAttribute('data-state') === 'checked');
+                return {index, label: (label || '').trim().replace(/\s+/g, ' ').slice(0, 200),
+                        checked, visible: r.width > 0 && r.height > 0,
+                        x: r.left + r.width / 2, y: r.top + r.height / 2};
+              });
+            }"""
+        ) or []
+    except Exception:
+        return []
+    clicked_labels: list[str] = []
+    for cand in candidates:
+        label = str(cand.get("label") or "")
+        if not should_check_onboarding_checkbox(label, bool(cand.get("checked"))):
+            continue
+        done = False
+        if cand.get("visible") and cand.get("x") is not None:
+            try:
+                human_click(page, float(cand["x"]), float(cand["y"]))
+                done = True
+            except Exception:
+                done = False
+        if not done:
+            try:
+                done = bool(page.evaluate(
+                    "(i) => { const el = (window.__aarCheckboxes || [])[i];"
+                    " if (!el) return false; el.click(); return true; }",
+                    int(cand.get("index") or 0),
+                ))
+            except Exception:
+                done = False
+        if done:
+            clicked_labels.append(label)
+            log_fn(f"注册引导已勾选确认框: {label[:80]}")
+            page.wait_for_timeout(600)
+    return clicked_labels
+
+
 def _handle_onboarding(page, log_fn) -> str:
-    """引导页：先选个人类选项（无则选第一个非导航选项），再点继续/跳过。"""
+    """引导页：先勾 18+/同意框，计划页只跳过，其余选个人选项再继续。"""
+    _check_onboarding_checkboxes(page, log_fn)
     options = _onboarding_options(page)
     nav = {t.lower() for t in _ONBOARDING_NEXT_TEXTS} | {"back", "返回", "sign in", "log in"}
     choices = [
         o for o in options
         if o.lower() not in nav
-        and not any(marker in o.lower() for marker in _ONBOARDING_AVOID_MARKERS)
+        and not is_avoid_onboarding_option(o)
+        and "skip to content" not in o.lower()
     ]
     log_fn(f"注册引导选项: {' | '.join(choices[:10]) if choices else '(无)'}")
+    # 订阅计划页：只点 Skip/免费入口，绝不点 Select plan/Subscribe 进 Stripe 结账
+    if is_plan_page_text(" ".join(options)):
+        skip = (
+            _click_button_text(page, _PLAN_SKIP_TEXTS)
+            or _click_exact_text(page, _PLAN_SKIP_TEXTS)
+            or _click_text(page, _PLAN_SKIP_TEXTS)
+        )
+        if skip:
+            log_fn(f"注册引导计划页已跳过: {skip}")
+            page.wait_for_timeout(1500)
+            return skip
+        log_fn("注册引导计划页未找到 Skip/免费入口，不点付费选项")
+        return ""
     clicked = _click_exact_text(page, _ONBOARDING_PERSONAL_CHOICES) or _click_text(page, _ONBOARDING_PERSONAL_CHOICES)
     if not clicked and choices:
         # 个人关键词没命中：点第一个选项卡片（多为单选必选，不选 Continue 不推进）
@@ -1675,13 +1825,11 @@ def _handle_onboarding(page, log_fn) -> str:
         log_fn(f"注册引导已选: {clicked}")
         page.wait_for_timeout(800)
     # 页面含付费/营销选项时先 Skip/Not now，避免 Continue 进入付费流程
-    has_avoid = any(
-        any(marker in o.lower() for marker in _ONBOARDING_AVOID_MARKERS) for o in options
-    )
+    has_avoid = any(is_avoid_onboarding_option(o) for o in options)
     nxt = ""
     if has_avoid:
-        nxt = _click_button_text(page, ("Skip", "Skip for now", "Not now", "Maybe later", "跳过")) \
-            or _click_exact_text(page, ("Skip", "Skip for now", "Not now", "Maybe later", "跳过"))
+        nxt = _click_button_text(page, _PLAN_SKIP_TEXTS) \
+            or _click_exact_text(page, _PLAN_SKIP_TEXTS)
     if not nxt:
         nxt = _click_onboarding_next(page, log_fn)
     if nxt:
@@ -1796,6 +1944,8 @@ def authorize_site(
         onboarding_rounds = 0
         turnstile_clicks = 0
         callback_since = 0.0
+        onboarding_stall = 0
+        returned_from_checkout = False
         while time.time() < deadline:
             page = browser.active_page()
             if page.is_closed():
@@ -1833,6 +1983,21 @@ def authorize_site(
                 continue
 
             host = urlparse(current_url).hostname or ""
+            # 误入 Stripe 结账（计划页误点）：立即回站点，会话已确立按已授权收尾
+            if host == "checkout.stripe.com":
+                trace.append("stripe_checkout_return")
+                log_fn(f"{preset.name} 误入 Stripe 结账页，立即返回站点")
+                returned_from_checkout = True
+                try:
+                    browser.goto(preset.url)
+                except Exception:
+                    try:
+                        page.evaluate("history.back()")
+                    except Exception:
+                        pass
+                last_progress = time.time()
+                _safe_wait(page, 2000)
+                continue
             if host and host != last_host:
                 trace.append(f"host:{host}")
                 log_fn(f"{preset.name} 授权跳转: {host}")
@@ -1920,7 +2085,38 @@ def authorize_site(
                         break
                 if not token:
                     token = _token_from_web_storage(page, preset.token_cookie_names)
+                firebase = _firebase_session_from_page(page)
+                if firebase.get("access_token"):
+                    token = str(firebase["access_token"])
+                session_established = bool(token or firebase.get("access_token"))
                 has_signin = any(t.lower() in text.lower() for t in ("sign in", "log in", "登录"))
+                # 会话已确立且已在功能页/计划页/非引导页：立即成功收尾关闭，
+                # 不把导航当引导选项点到超时（ElevenLabs /app/home 实测）。
+                if session_established and not is_auth_callback_url(current_url) and (
+                    is_functional_app_page(current_url, text)
+                    or (is_plan_page_text(text) and not is_onboarding_url(current_url))
+                    or (onboarding_rounds > 0 and not is_onboarding_url(current_url))
+                    or returned_from_checkout
+                ):
+                    state_name = "onboarding_incomplete" if is_plan_page_text(text) else "authorized"
+                    try:
+                        user_agent = str(page.evaluate("() => navigator.userAgent") or "")
+                    except Exception:
+                        user_agent = ""
+                    _write_profile_meta(browser.profile_dir, {
+                        "email": email,
+                        f"site_{preset.name}_state": state_name,
+                        f"site_{preset.name}_authorized_at": utcnow_iso(),
+                    })
+                    log_fn(f"{preset.name} 授权登录成功（会话已确立，立即收尾）: {current_url[:80]}")
+                    return {
+                        "ok": True, "state": state_name, "site": preset.name, "email": email,
+                        "message": f"{preset.name} 已通过 Google 授权登录",
+                        "token": token, "firebase": firebase, "user_agent": user_agent,
+                        "cookies": cookies,
+                        "cookie_header": browser.cookie_header(preset.cookie_domains),
+                        "final_url": current_url, "trace": trace,
+                    }
                 # 内嵌 Turnstile（登录页小组件，非整页 CF）：点复选框通过
                 if turnstile_clicks < 3 and _click_turnstile_checkbox(page, log_fn):
                     turnstile_clicks += 1
@@ -1931,19 +2127,18 @@ def authorize_site(
                 # 注册引导：选个人选项后点 Continue，直到功能页。已有会话
                 # 直接落 /app/onboarding（未走 Google 跳转）同样要处理。
                 if is_onboarding_page(current_url, text) and (went_through_google or token or not has_signin):
-                    if onboarding_rounds < 20:
+                    if onboarding_rounds < 20 and onboarding_stall < 3:
                         onboarding_rounds += 1
                         trace.append(f"onboarding:{onboarding_rounds}")
                         if _handle_onboarding(page, log_fn):
+                            onboarding_stall = 0
                             last_progress = time.time()
                         else:
+                            onboarding_stall += 1
                             _safe_wait(page, 1500)
                         continue
                     # 轮次用完仍在引导页：会话已建立，保留 profile 与账号，
                     # 明确报 onboarding_incomplete，不假装全部完成。
-                    firebase = _firebase_session_from_page(page)
-                    if firebase.get("access_token"):
-                        token = str(firebase["access_token"])
                     _write_profile_meta(browser.profile_dir, {
                         "email": email,
                         f"site_{preset.name}_state": "onboarding_incomplete",
@@ -2016,10 +2211,9 @@ def authorize_site(
                     if time.time() - token_wait_since < 30:
                         _safe_wait(page, 1500)
                         continue
-                if token or (went_through_google and not has_signin):
-                    firebase = _firebase_session_from_page(page)
-                    if firebase.get("access_token"):
-                        token = firebase["access_token"]
+                if token or (went_through_google and not has_signin) or (
+                    returned_from_checkout and not has_signin
+                ) or (is_functional_app_page(current_url, text) and not has_signin and onboarding_rounds > 0):
                     try:
                         user_agent = str(page.evaluate("() => navigator.userAgent") or "")
                     except Exception:
@@ -2083,7 +2277,7 @@ def authorize_site(
                     log_fn(f"{preset.name} 点 Google 后仍在登录页，重试")
                 # cookie 同意弹窗可能挡住登录按钮
                 _click_button_text(page, ("Accept all cookies", "Accept all", "Accept", "同意全部", "接受全部"))
-                if time.time() - last_progress > 30 and "site_stall_reloaded" not in trace and not is_auth_callback_url(current_url):
+                if time.time() - last_progress > 30 and "site_stall_reloaded" not in trace and not is_auth_callback_url(current_url) and not is_functional_app_page(current_url, text):
                     trace.append("site_stall_reloaded")
                     log_fn(f"{preset.name} 页面无进展，刷新重试。文本: {text[:240]!r}")
                     try:

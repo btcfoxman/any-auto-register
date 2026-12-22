@@ -422,3 +422,38 @@ def test_profile_never_deleted_and_higgsfield_platform_registered():
     load_all()
     assert "higg" in [p["name"] for p in list_platforms()]
     assert "higgsfield" not in [p["name"] for p in list_platforms()]  # 不与已有 higg 菜单重复
+
+
+def test_onboarding_age_checkbox_and_plan_skip():
+    from core.google_profile import (
+        choose_plan_skip, is_avoid_onboarding_option, is_plan_page_text,
+        onboarding_next_matches, should_check_onboarding_checkbox,
+    )
+    age = ("By checking this box, you confirm you have reached the age of 18 years old "
+           "(or the age of legal majority where you live).")
+    assert should_check_onboarding_checkbox(age, checked=False)
+    assert not should_check_onboarding_checkbox(age, checked=True)
+    assert not should_check_onboarding_checkbox("Send me marketing offers and newsletter updates")
+    assert not should_check_onboarding_checkbox("Creator content")
+    # 计划页：付费选项一律 avoid，只挑 Skip/免费
+    assert is_plan_page_text("Select plan Explore all plans")
+    assert is_avoid_onboarding_option("Select plan")
+    assert is_avoid_onboarding_option("Subscribe now")
+    assert is_avoid_onboarding_option("Start trial")
+    assert choose_plan_skip(["Select plan", "Explore all plans", "Skip for now"]) == "Skip for now"
+    assert choose_plan_skip(["Select plan", "Continue with free"]) == "Continue with free"
+    assert choose_plan_skip(["Select plan", "Explore all plans"]) == ""
+    # Skip to content 是导航链接，不是 Skip 按钮
+    assert onboarding_next_matches("Skip to content") == ""
+    assert onboarding_next_matches("Skip") == "Skip"
+
+
+def test_functional_app_page_not_onboarding():
+    from core.google_profile import is_functional_app_page, is_onboarding_page, is_onboarding_url
+    home_text = "Skip to content Home Voices Studio Flows Producer Apps Assets"
+    assert is_functional_app_page("https://elevenlabs.io/app/home", home_text)
+    assert not is_onboarding_page("https://elevenlabs.io/app/home", home_text + " welcome to")
+    assert not is_functional_app_page("https://elevenlabs.io/app/onboarding")
+    assert not is_functional_app_page("https://elevenlabs.io/app/sign-in")
+    assert is_onboarding_url("https://elevenlabs.io/app/onboarding")
+    assert is_onboarding_page("https://elevenlabs.io/app/onboarding", "")
