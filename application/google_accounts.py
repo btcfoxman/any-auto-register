@@ -622,7 +622,7 @@ class GoogleAccountsService:
             "elevenlabs_cookies": auth_result.get("cookies") or [],
             "user_agent": str(auth_result.get("user_agent") or ""),
             "authorized_at": utcnow_iso(),
-            # Google 账号的粘性代理随账号带到 elevenlabs，同步 ele2api 时一并下发
+            # Google 账号的粘性代理随账号保存；ele2api 同步由下游自动分配代理，不下发 proxy_url
             **({"proxy_url": proxy_url, "google_proxy_url": proxy_url} if proxy_url else {}),
             "valid": True,
             "checked_at": utcnow_iso(),
