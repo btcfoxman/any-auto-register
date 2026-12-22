@@ -1035,6 +1035,57 @@ def _click_turnstile_checkbox(page, log_fn) -> bool:
     return False
 
 
+def _solve_turnstile_with_yescaptcha(page, log_fn) -> bool:
+    """CF 点击/自愈失败时用项目 YesCaptcha 求解 Turnstile 并注入 token。"""
+    try:
+        from core.config_store import config_store
+        key = str(config_store.get("yescaptcha_key", "") or "").strip()
+    except Exception:
+        key = ""
+    if not key:
+        log_fn("CF 未通过且未配置 YesCaptcha Key，无法求解 Turnstile")
+        return False
+    try:
+        site_key = page.evaluate(
+            """() => {
+              const el = document.querySelector('[data-sitekey]');
+              if (el) return el.getAttribute('data-sitekey') || '';
+              for (const f of document.querySelectorAll('iframe')) {
+                const m = (f.src || '').match(/sitekey=([0-9A-Za-z_-]+)/) || (f.src || '').match(/\/([0-9]x[0-9A-Za-z_-]{10,})\//);
+                if (m) return m[1];
+              }
+              const html = document.documentElement.innerHTML;
+              const m = html.match(/sitekey["']?\s*[:=]\s*["']([0-9A-Za-z_-]{10,})["']/);
+              return m ? m[1] : '';
+            }"""
+        )
+    except Exception:
+        site_key = ""
+    if not site_key:
+        log_fn("CF 页未提取到 Turnstile sitekey，无法求解")
+        return False
+    try:
+        from providers.captcha.yescaptcha import YesCaptcha
+        log_fn("调用 YesCaptcha 求解 Turnstile…")
+        token = YesCaptcha(key).solve_turnstile(page.url or "", str(site_key))
+        page.evaluate(
+            """(token) => {
+              for (const name of ['cf-turnstile-response', 'g-recaptcha-response']) {
+                let el = document.querySelector(`[name="${name}"]`);
+                if (!el) { el = document.createElement('input'); el.type = 'hidden'; el.name = name; document.body.appendChild(el); }
+                el.value = token;
+              }
+              const form = document.querySelector('form');
+              if (form) form.submit();
+            }""",
+            token,
+        )
+        return True
+    except Exception as exc:
+        log_fn(f"YesCaptcha 求解失败: {exc}")
+        return False
+
+
 def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfig, log_fn) -> bool:
     """CF 卡点：先等自愈，再点 Turnstile 复选框（vid2api 同款），最后调用户 hook。"""
     page = browser.active_page()
@@ -1064,6 +1115,10 @@ def _handle_cloudflare(browser: GoogleProfileBrowser, config: GoogleProfileConfi
     if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
         return True
     if clicks == 0 and _click_turnstile_checkbox(page, log_fn):
+        page.wait_for_timeout(5000)
+        if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
+            return True
+    if _solve_turnstile_with_yescaptcha(page, log_fn):
         page.wait_for_timeout(5000)
         if not is_cloudflare_challenge(page.url or "", page.title(), _page_text(page)):
             return True
@@ -1546,9 +1601,7 @@ def authorize_site(
                         log_fn(f"{preset.name} 已点登录入口: {clicked}")
                         continue
                 if not clicked_google:
-                    clicked = _click_button_text(page, preset.google_texts) or (
-                        _click_exact_text(page, preset.google_texts) if clicked_signin else ""
-                    )
+                    clicked = _click_button_text(page, preset.google_texts) or _click_exact_text(page, preset.google_texts)
                     if clicked:
                         clicked_google = True
                         google_clicked_at = time.time()
