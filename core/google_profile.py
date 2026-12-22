@@ -1432,10 +1432,19 @@ def authorize_site(
                         "screenshot": browser.screenshot(state), "trace": trace,
                     }
                 clicked = (
-                    _click_text(page, ("Continue", "继续", "Allow", "允许"))
+                    _click_button_text(page, ("Continue", "继续", "Allow", "允许"))
+                    or _click_exact_text(page, ("Continue", "继续", "Allow", "允许"))
+                    or _click_text(page, ("Continue", "继续", "Allow", "允许"))
                     or _click_text(page, _SKIP_TEXTS)
                     or _click_text(page, _AGREE_TEXTS)
                 )
+                if not clicked and "google_consent_stall_logged" not in trace:
+                    trace.append("google_consent_stall_logged")
+                    try:
+                        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                    except Exception:
+                        pass
+                    log_fn(f"Google 页无可点按钮，页面文本: {text[:300]!r}")
                 if clicked:
                     trace.append(f"google_click:{clicked}")
                     log_fn(f"Google 页已点: {clicked}")
@@ -1549,7 +1558,7 @@ def authorize_site(
                         clicked_signin = False
                         trace.append("signin_retry")
                 # 点了 Google 却仍停在站点登录页（弹窗被拦/点击未生效）：重置重试
-                if clicked_google and not went_through_google and has_signin and time.time() - google_clicked_at > 15:
+                if clicked_google and not went_through_google and time.time() - google_clicked_at > 15:
                     clicked_google = False
                     clicked_signin = True
                     signin_clicked_at = time.time()
