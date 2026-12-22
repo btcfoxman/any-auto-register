@@ -180,7 +180,7 @@ function Sidebar({
                 { label: '邮箱服务', hash: 'mailbox' },
                 { label: '验证服务', hash: 'captcha' },
                 { label: '接码服务', hash: 'sms' },
-                { label: 'LingYaQQ', hash: 'lingya_qq' },
+                { label: 'ElevenLabs', hash: 'elevenlabs' },
                 { label: 'Higgsfield', hash: 'higg' },
                 { label: 'Google 授权邮箱', hash: 'google' },
                 { label: 'Freebeat', hash: 'freebeat' },

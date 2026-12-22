@@ -12,7 +12,7 @@ class ConfigRepository:
         "cpa_api_url", "cpa_api_key",
         "team_manager_url", "team_manager_key",
         "any2api_url", "any2api_password",
-        "lingya2api_url", "lingya2api_api_key", "lingya2api_max_concurrency",
+        "elevenlabs_site_url",
         "higg2api_url", "higg2api_api_key", "higg2api_max_concurrency",
         "higg2api_enable_auto_maintenance",
         "higg_browser_enabled", "higg_browser_required",

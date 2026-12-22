@@ -310,6 +310,9 @@ class GoogleAccountsService:
     ) -> dict[str, Any]:
         model = self._get_model(account_id)
         config = self._config_for_account(model, overrides, log_fn=log_fn)
+        if site == "elevenlabs" and not url:
+            from core.config_store import config_store
+            url = str(config_store.get("elevenlabs_site_url", "") or "").strip()
         result = authorize_site(
             model.email, model.password or "", config,
             site=site, url=url, log_fn=log_fn,
