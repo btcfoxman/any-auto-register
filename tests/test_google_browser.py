@@ -71,7 +71,7 @@ def test_same_origin():
 
 def test_gateway_requires_ticket(session):
     client = TestClient(main.app, raise_server_exceptions=False)
-    assert client.get("/api/google-browser/viewer").status_code == 200
+    assert client.get("/api/google-browser/viewer").status_code == 401  # 无 ticket
     assert client.get("/api/google-browser/credentials").status_code == 401
     client.cookies.set("google_browser_viewer", session["ticket"])
     resp = client.get("/api/google-browser/credentials")
@@ -82,9 +82,11 @@ def test_gateway_requires_ticket(session):
 
 
 def test_gateway_admin_password(monkeypatch, session):
+    # 新 tab 导航带不了 Bearer：ticket 本身即凭证（由已鉴权 POST 发放），
+    # 设了 APP_PASSWORD 时带 ticket 仍可看，无 ticket 仍 401。
     monkeypatch.setenv("APP_PASSWORD", "secret123")
     client = TestClient(main.app, raise_server_exceptions=False)
+    assert client.get("/api/google-browser/credentials").status_code == 401
     client.cookies.set("google_browser_viewer", session["ticket"])
-    assert client.get("/api/google-browser/credentials").status_code in (401, 403)
-    client.cookies.set("_auth", "secret123")
     assert client.get("/api/google-browser/credentials").status_code == 200
+    assert client.get("/api/google-browser/viewer").status_code == 200

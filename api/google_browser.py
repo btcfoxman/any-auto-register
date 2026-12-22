@@ -66,7 +66,9 @@ def asset_path(asset: str) -> Path:
 
 
 def _viewer_session(request) -> dict:
-    if not same_origin(request) or not admin_authenticated(request):
+    # ticket 由已鉴权的 browser-viewer POST 发放，本身即凭证；
+    # 新 tab 导航带不了 Bearer/_auth cookie，不能再要求管理员鉴权。
+    if not same_origin(request):
         raise HTTPException(403)
     session = session_for_ticket(request.cookies.get(COOKIE))
     if not session:
@@ -82,8 +84,10 @@ def issue_viewer_cookie(response: JSONResponse, request: Request, session: dict)
 
 @router.get("/viewer")
 def viewer_page(request: Request) -> FileResponse:
-    if not same_origin(request) or not admin_authenticated(request):
+    if not same_origin(request):
         raise HTTPException(403)
+    if not session_for_ticket(request.cookies.get(COOKIE)):
+        raise HTTPException(401, "浏览器未运行或查看会话已过期，请从账号页重新打开")
     return FileResponse(VIEWER_HTML, headers=HEADERS)
 
 
@@ -109,7 +113,7 @@ _connections: set[WebSocket] = set()
 async def gateway(websocket: WebSocket) -> None:
     ticket = websocket.cookies.get(COOKIE)
     session = session_for_ticket(ticket)
-    if (not same_origin(websocket, required=True) or not admin_authenticated(websocket)
+    if (not same_origin(websocket, required=True)
             or not session or len(_connections) >= 4):
         await websocket.close(code=1008)
         return
