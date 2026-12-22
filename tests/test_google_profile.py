@@ -151,6 +151,26 @@ def test_classify_login_pages():
     assert classify_google_page(
         "https://accounts.google.com/v3/signin/challenge/pwd", "Wrong password. Try again"
     ) == "wrong_password"
+    # profile 已有会话时 myaccount 校验跳账号选择器（headed/VNC 回归实测 URL）：
+    # 必须分类为可点选的 account_chooser，不能 unknown stall 后误报未完成
+    assert classify_google_page(
+        "https://accounts.google.com/v3/signin/accountchooser?continue=https://myaccount.google.com",
+        "Choose an account to continue to Google Account",
+    ) == "account_chooser"
+    assert classify_google_page(
+        "https://accounts.google.com/AccountChooser?continue=x", "选择账号"
+    ) == "account_chooser"
+    assert classify_google_page(
+        "https://accounts.google.com/v3/signin/selectaccount", ""
+    ) == "account_chooser"
+    assert classify_google_page(
+        "https://accounts.google.com/signin/oauth", "Choose an account"
+    ) == "account_chooser"
+    # 同意页顶部账号 chip 不是选择器
+    assert classify_google_page(
+        "https://accounts.google.com/signin/oauth/consent",
+        "a@gmail.com freebeat.ai wants access to your Google Account Continue Cancel",
+    ) == "consent"
 
 
 def test_cloudflare_detection():

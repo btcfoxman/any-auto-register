@@ -1163,31 +1163,29 @@ function ActionParamsModal({
   )
 }
 // ── 实时查看浏览器（vid2api 同款 noVNC：真实画面，可交互） ──
-function LiveBrowserModal({ acc, onClose }: { acc: any; onClose: () => void }) {
-  const [url, setUrl] = useState<string>('')
-  const [error, setError] = useState<string>('')
-  useEffect(() => {
-    let active = true
-    apiFetch(`/google-accounts/${acc.id}/browser-viewer`, { method: 'POST' })
-      .then(resp => { if (active) setUrl(resp?.url || '/api/google-browser/viewer') })
-      .catch((e: any) => { if (active) setError(e?.message || '该账号浏览器当前未运行；执行登录/授权/保活期间打开即可实时查看') })
-    return () => { active = false }
-  }, [acc.id])
-  return createPortal(
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-4" onClick={e => e.stopPropagation()}>
-        <div className="mb-3 flex items-center justify-between">
-          <div className="text-sm font-medium text-[var(--text-primary)]">浏览器实时画面（VNC）· {acc.email}</div>
-          <button onClick={onClose} className="table-action-btn">关闭</button>
-        </div>
-        {url
-          ? <iframe src={url} title="浏览器实时画面" className="h-[70vh] w-full rounded-xl border border-[var(--border)] bg-black" />
-          : <div className="py-16 text-center text-sm text-[var(--text-muted)]">{error || '正在连接…'}</div>}
-        <div className="mt-2 text-xs text-[var(--text-muted)]">noVNC 实时画面，可直接点击/输入操作远端浏览器；自动化执行期间持续可见。</div>
-      </div>
-    </div>,
-    document.body,
-  )
+// 单独新 tab 预览，不用 modal/iframe。先同步 open 空白页占位避免弹窗拦截，
+// ticket 发好后再把新 tab 导航到 viewer。
+function openLiveBrowserTab(accountId: number) {
+  const win = window.open('about:blank', '_blank')
+  if (win) {
+    try {
+      win.opener = null
+      win.document.title = '浏览器实时画面（VNC）'
+      win.document.body.innerHTML = '<p style="font-family:sans-serif;padding:24px">正在连接浏览器实时画面…</p>'
+    } catch { /* ignore */ }
+  }
+  apiFetch(`/google-accounts/${accountId}/browser-viewer`, { method: 'POST' })
+    .then((resp: any) => {
+      const url = resp?.url || '/api/google-browser/viewer'
+      if (win && !win.closed) win.location.href = url
+      else window.open(url, '_blank')
+    })
+    .catch((e: any) => {
+      if (win && !win.closed) win.close()
+      let message = e?.message || ''
+      try { message = JSON.parse(message)?.detail || message } catch { /* raw text */ }
+      alert(message || '该账号浏览器当前未运行；执行登录/授权/保活期间打开即可实时查看')
+    })
 }
 
 // ── 行操作菜单 ─────────────────────────────────────────────
@@ -1211,7 +1209,6 @@ function ActionMenu({
   const [actionTask, setActionTask] = useState<{ taskId: string; title: string } | null>(null)
   const [actionTaskStatus, setActionTaskStatus] = useState<string | null>(null)
   const [pendingAction, setPendingAction] = useState<{ action: any; params: Record<string, string> } | null>(null)
-  const [liveOpen, setLiveOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0, maxHeight: 320 })
   const menuRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -1405,9 +1402,8 @@ function ActionMenu({
           }}
         />
       )}
-      {liveOpen && <LiveBrowserModal acc={acc} onClose={() => setLiveOpen(false)} />}
       {acc.platform === 'google' && (
-        <button onClick={() => setLiveOpen(true)} className="table-action-btn">查看浏览器</button>
+        <button onClick={() => openLiveBrowserTab(acc.id)} className="table-action-btn">查看浏览器</button>
       )}
       <button onClick={onDetail} className="table-action-btn">详情</button>
       {actions.length > 0 && (
@@ -1800,6 +1796,8 @@ export default function Accounts() {
   const [lowQuotaDrafts, setLowQuotaDrafts] = useState<Record<string, { min: string; max: string }>>({})
   const [batchTask, setBatchTask] = useState<{ taskId: string; title: string } | null>(null)
   const [batchTaskStatus, setBatchTaskStatus] = useState<string | null>(null)
+  const [googleViewerAccounts, setGoogleViewerAccounts] = useState<any[]>([])
+  const [viewerAccountId, setViewerAccountId] = useState<number | null>(null)
 
   useEffect(() => {
     getPlatforms().then((list: any[]) => {
@@ -1837,6 +1835,15 @@ export default function Accounts() {
     setSelectedIds(new Set())
     setPage(1)
   }, [tab, filterStatus, debouncedSearch])
+
+  // 顶部「查看浏览器」账号下拉：非 Google 页时从 Google 账号列表取
+  useEffect(() => {
+    let active = true
+    apiFetch('/google-accounts')
+      .then((data: any) => { if (active) setGoogleViewerAccounts(Array.isArray(data?.accounts) ? data.accounts : []) })
+      .catch(() => { if (active) setGoogleViewerAccounts([]) })
+    return () => { active = false }
+  }, [tab])
 
   const load = useCallback(async (p = tab, s = debouncedSearch, fs = filterStatus, pg = page, ps = pageSize) => {
     setLoading(true)
@@ -1988,6 +1995,12 @@ export default function Accounts() {
     ? accounts.filter(acc => isLowQuotaAccount(acc, lowQuotaMinValue, lowQuotaMaxValue)).length
     : 0
   const linkedCashier = accounts.filter(acc => Boolean(getCashierUrl(acc))).length
+  // 顶部查看浏览器：优先当前勾选的 Google 账号，其次下拉所选，最后第一个
+  const googleViewerOptions = tab === 'google' ? accounts : googleViewerAccounts
+  const selectedGoogleAccount = accounts.find(acc => selectedIds.has(acc.id) && acc.platform === 'google')
+  const viewerAccount = selectedGoogleAccount
+    || googleViewerOptions.find(acc => acc.id === viewerAccountId)
+    || googleViewerOptions[0]
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
@@ -2032,6 +2045,30 @@ export default function Accounts() {
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
+            <select
+              value={viewerAccount?.id ?? ''}
+              onChange={e => setViewerAccountId(Number(e.target.value) || null)}
+              disabled={googleViewerOptions.length === 0}
+              title="选择要查看浏览器的 Google 账号"
+              className="h-8 max-w-[220px] rounded-md border border-[var(--border)] bg-transparent px-2 text-xs text-[var(--text-primary)] outline-none disabled:opacity-50"
+            >
+              {googleViewerOptions.length === 0 && <option value="">无 Google 账号</option>}
+              {googleViewerOptions.map(acc => (
+                <option key={acc.id} value={acc.id}>{acc.email}</option>
+              ))}
+            </select>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!viewerAccount}
+              onClick={() => viewerAccount && openLiveBrowserTab(viewerAccount.id)}
+              className="h-8 bg-transparent"
+              title="在新 tab 实时查看/操作该 Google 账号的浏览器（VNC）"
+            >
+              <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+              查看浏览器
+            </Button>
+            <div className="h-4 w-[1px] bg-[var(--border)]"></div>
             <Button size="sm" onClick={() => setShowRegister(true)} className="h-8 shadow-sm">
               <Plus className="mr-1.5 h-3.5 w-3.5" />
               自动注册

@@ -555,6 +555,10 @@ _SKIP_TEXTS = (
 )
 _AGREE_TEXTS = ("I agree", "Agree", "同意", "接受")
 _STAY_SIGNED_IN_TEXTS = ("Yes", "是")
+_USE_ANOTHER_ACCOUNT_TEXTS = (
+    "Use another account", "Add another account", "Use a different account",
+    "使用其他账号", "使用其他帐号", "使用其他账户", "添加其他账号", "改用其他账号",
+)
 
 _BLOCKER_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("wrong_password", ("wrong password", "密码错误", "incorrect password")),
@@ -570,13 +574,32 @@ _BLOCKER_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+def is_account_chooser(url: str, text: str) -> bool:
+    """是否真在 Google 账号选择器页（而非同意/继续页顶部的账号 chip）。
+
+    同意页顶部也显示账号邮箱且可点击（点它会回到选择器）；若无条件优先
+    点邮箱，会在选择器与同意页之间死循环，永远点不到 Continue。
+    """
+    lowered_url = str(url or "").lower()
+    if "accountchooser" in lowered_url or "selectaccount" in lowered_url:
+        return True
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in (
+        "choose an account", "choose account", "选择账号", "选择帐号", "选择账户",
+    ))
+
+
 def classify_google_page(url: str, text: str, email: str = "") -> str:
-    """纯函数分类（可单测）：logged_in / identifier / password / skip_prompt /
-    consent / 各种 blocker / unknown。"""
+    """纯函数分类（可单测）：logged_in / account_chooser / identifier / password /
+    skip_prompt / consent / 各种 blocker / unknown。"""
     lowered_url = str(url or "").lower()
     lowered = str(text or "").lower()
     if "/interstitials/" in lowered_url or "enroll into 2-step" in lowered or "will soon enforce" in lowered:
         return "skip_prompt"
+    # profile 已有会话时 myaccount 校验会先跳账号选择器（continue=myaccount）：
+    # 必须识别为可点选状态，否则登录状态机 stall 后误报未完成。
+    if is_account_chooser(url, text):
+        return "account_chooser"
     if "myaccount.google.com" in lowered_url or "mail.google.com" in lowered_url:
         if "/signin" not in lowered_url and "servicelogin" not in lowered_url:
             return "logged_in"
@@ -720,22 +743,39 @@ class GoogleLoginResult:
         }
 
 
-def _verify_logged_in(browser: GoogleProfileBrowser, email: str) -> bool:
-    """打开 myaccount 确认会话真的建立（而不是停在半路页面）。"""
+def _verify_logged_in(browser: GoogleProfileBrowser, email: str, log_fn=None) -> bool:
+    """打开 myaccount 确认会话真的建立（而不是停在半路页面）。
+
+    profile 已有会话时 myaccount 常先跳账号选择器
+    （/v3/signin/accountchooser?continue=myaccount）：点选本账号后
+    再验证，而不是把选择器当未登录。选择器里没有本账号则返回 False，
+    交登录状态机走 Use another account -> identifier。
+    """
+    log = log_fn or (lambda _msg: None)
     try:
         browser.goto(GOOGLE_MYACCOUNT_URL, timeout_ms=45000)
     except Exception:
         return False
     page = browser.active_page()
     url = page.url or ""
-    if "accounts.google.com" in url and ("signin" in url or "ServiceLogin" in url):
-        return False
-    if classify_google_page(url, _page_text(page), email) == "skip_prompt":
-        if _click_text(page, _SKIP_TEXTS):
+    for _ in range(3):
+        text = _page_text(page)
+        state = classify_google_page(url, text, email)
+        if state == "account_chooser":
+            if not _select_google_account(browser, email, log):
+                return False
             page.wait_for_timeout(1800)
             url = page.url or ""
-            if "accounts.google.com" in url and "signin" in url:
-                return False
+            continue
+        if state == "skip_prompt" and _click_text(page, _SKIP_TEXTS):
+            page.wait_for_timeout(1800)
+            url = page.url or ""
+            continue
+        break
+    if "accounts.google.com" in url:
+        # 还停在登录域（identifier/password/consent 等）即会话未建立；
+        # 页面文本含邮箱（如选择器/同意页 chip）不能算已登录。
+        return False
     text = _page_text(page)
     if email and email.lower() in text.lower():
         return True
@@ -791,7 +831,7 @@ def _login_google_in_browser(
         )
 
     # 1) 先看 profile 里是否已有有效会话
-    if _verify_logged_in(browser, email):
+    if _verify_logged_in(browser, email, log_fn):
         trace.append("already_logged_in")
         return finish(True, "logged_in", "profile 已有 Google 会话，直接复用")
 
@@ -827,6 +867,23 @@ def _login_google_in_browser(
                 return finish(True, "logged_in", "Google 登录成功，profile 会话已保存")
             browser.goto(GOOGLE_SIGNIN_URL)
             continue
+
+        if state == "account_chooser":
+            if _select_google_account(browser, email, log_fn):
+                trace.append("account_selected")
+                entered_email = True
+                page.wait_for_timeout(1800)
+                continue
+            # 选择器里没有本账号：走 Use another account 进 identifier 输入
+            clicked = (
+                _click_button_text(page, _USE_ANOTHER_ACCOUNT_TEXTS)
+                or _click_exact_text(page, _USE_ANOTHER_ACCOUNT_TEXTS)
+                or _click_text(page, _USE_ANOTHER_ACCOUNT_TEXTS)
+            )
+            if clicked:
+                trace.append(f"use_another_account:{clicked}")
+                page.wait_for_timeout(1800)
+                continue
 
         if state == "identifier" or (not entered_email and page.locator('#identifierId').count()):
             # Google 标识符框是 type=text name=identifier（不是 type=email）
@@ -906,7 +963,7 @@ def keepalive_google(
 ) -> dict[str, Any]:
     """保活一次：用 profile 打开 myaccount + Gmail 刷新会话；失效则按配置重登。"""
     with GoogleProfileBrowser(email, config, log_fn=log_fn) as browser:
-        alive = _verify_logged_in(browser, email)
+        alive = _verify_logged_in(browser, email, log_fn)
         relogged = False
         state = "logged_in" if alive else "session_expired"
         message = "会话有效，已刷新" if alive else "会话已失效"
@@ -1570,21 +1627,6 @@ def _handle_onboarding(page, log_fn) -> str:
         page.wait_for_timeout(1500)
         return nxt
     return clicked
-
-
-def is_account_chooser(url: str, text: str) -> bool:
-    """是否真在 Google 账号选择器页（而非同意/继续页顶部的账号 chip）。
-
-    同意页顶部也显示账号邮箱且可点击（点它会回到选择器）；若无条件优先
-    点邮箱，会在选择器与同意页之间死循环，永远点不到 Continue。
-    """
-    lowered_url = str(url or "").lower()
-    if "accountchooser" in lowered_url or "selectaccount" in lowered_url:
-        return True
-    lowered = str(text or "").lower()
-    return any(marker in lowered for marker in (
-        "choose an account", "choose account", "选择账号", "选择帐号", "选择账户",
-    ))
 
 
 def _select_google_account(browser: GoogleProfileBrowser, email: str, log_fn) -> bool:
