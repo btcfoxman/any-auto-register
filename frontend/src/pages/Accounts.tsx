@@ -1403,7 +1403,6 @@ function ActionMenu({
         />
       )}
       {acc.platform === 'google' && (
-        <button onClick={() => openLiveBrowserTab(acc.id)} className="table-action-btn">查看浏览器</button>
       )}
       <button onClick={onDetail} className="table-action-btn">详情</button>
       {actions.length > 0 && (
