@@ -275,6 +275,8 @@ def _build_account_overview(platform: str, data: dict[str, Any]) -> dict[str, An
     if platform == "freebeat":
         for key in (
             "total_credits",
+            "credits_total_raw",
+            "credits_remaining_source",
             "free_credits",
             "boost_credits",
             "event_credits",

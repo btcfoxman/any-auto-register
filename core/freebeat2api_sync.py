@@ -258,8 +258,12 @@ def build_freebeat2api_payload(
         value = _first_present(extra.get(key))
         if value is not None:
             payload[key] = value
-    total_credits = _first_present(extra.get("total_credits"), extra.get("remaining_credits"))
+    total_credits = _first_present(extra.get("remaining_credits"), extra.get("total_credits"))  # remaining 口径优先，与列表一致
     if total_credits is not None:
+        try:
+            total_credits = int(float(str(total_credits)))
+        except (TypeError, ValueError):
+            pass
         payload["total_credits"] = total_credits
         payload["remaining_credits"] = str(total_credits)
     if isinstance(extra.get("credits"), dict):

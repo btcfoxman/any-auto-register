@@ -1938,3 +1938,24 @@ def test_freebeat_non_json_error_reports_final_url_and_redirects():
     assert "final-url=https://freebeat.ai/tw" in message
     assert "307->/tw" in message
     assert "x-matched-path=/[locale]" in message
+
+
+def test_parse_freebeat_credits_structures():
+    from platforms.freebeat.core import parse_freebeat_credits, summarize_freebeat_account_state
+    # 标准结构：分项和与 total 不一致时以分项和为准
+    r = parse_freebeat_credits({"code": 0, "data": {"totalCredits": 1000, "free": 100, "boost": 20, "event": 3, "membership": 0}})
+    assert r["remaining_credits"] == 123 and "parts_sum" in r["remaining_source"]
+    # remaining 字段优先
+    r = parse_freebeat_credits({"data": {"credits": {"remainingCredits": 55, "totalCredits": 1000, "free": 100}}})
+    assert r["remaining_credits"] == 55 and r["remaining_source"] == "remainingCredits"
+    # 嵌套 balance
+    r = parse_freebeat_credits({"data": {"balance": {"availableCredits": 77}}})
+    assert r["remaining_credits"] == 77
+    # 只有 total
+    r = parse_freebeat_credits({"data": {"total_credits": "42"}})
+    assert r["remaining_credits"] == 42
+    # summarize remaining 用解析口径并更新 overview
+    summary = summarize_freebeat_account_state({"token": "t", "credits": {"totalCredits": 1000, "free": 10, "boost": 5, "event": 0, "membership": 0}})
+    assert summary["remaining_credits"] == "15" and summary["total_credits"] == 15
+    assert summary["account_overview"]["remaining_credits"] == "15"
+    assert summary["credits"]["totalCredits"] == 1000

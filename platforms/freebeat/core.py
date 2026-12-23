@@ -404,19 +404,88 @@ def _credit_value(credits: dict[str, Any], key: str) -> int:
     return _safe_int(credits.get(key), 0)
 
 
+
+_CREDIT_PART_KEYS = ("free", "boost", "event", "membership")
+_CREDIT_REMAINING_KEYS = ("remainingCredits", "remaining_credits", "availableCredits", "available_credits", "balance", "remaining", "available")
+_CREDIT_TOTAL_KEYS = ("totalCredits", "total_credits", "total")
+
+
+def _find_credits_dict(node: Any, depth: int = 0) -> dict[str, Any]:
+    """递归找含积分字段的字典（data / data.credits / data.balance 等嵌套）。"""
+    if depth > 4 or not isinstance(node, dict):
+        return {}
+    markers = set(_CREDIT_PART_KEYS) | set(_CREDIT_REMAINING_KEYS) | set(_CREDIT_TOTAL_KEYS) | {"userSubscriptionType"}
+    if any(key in markers and not isinstance(node.get(key), (dict, list)) for key in node):
+        return node
+    for key in ("credits", "data", "balance", "result", "account", "user"):
+        found = _find_credits_dict(node.get(key), depth + 1)
+        if found:
+            return found
+    for value in node.values():
+        found = _find_credits_dict(value, depth + 1)
+        if found:
+            return found
+    return {}
+
+
+def parse_freebeat_credits(payload: Any) -> dict[str, Any]:
+    """解析 findCredits 响应，返回归一化积分与 remaining 计算来源。
+
+    remaining 口径：remainingCredits/availableCredits/balance 优先；
+    其次分项 free+boost+event+membership 求和（分项是可用额度构成，
+    totalCredits 可能含已用/总量，与分项和不一致时以分项和为准）；
+    最后 totalCredits。
+    """
+    credits = _find_credits_dict(payload if isinstance(payload, dict) else {})
+    parts = {key: _credit_value(credits, key) for key in _CREDIT_PART_KEYS}
+    # 分项别名 freeCredits 等
+    for key in _CREDIT_PART_KEYS:
+        if not parts[key]:
+            parts[key] = _credit_value(credits, f"{key}Credits") or _credit_value(credits, f"{key}_credits")
+    parts_sum = sum(parts.values())
+    has_parts = any(key in credits or f"{key}Credits" in credits for key in _CREDIT_PART_KEYS)
+    total = 0
+    total_key = ""
+    for key in _CREDIT_TOTAL_KEYS:
+        if credits.get(key) not in (None, ""):
+            total = _safe_int(credits.get(key))
+            total_key = key
+            break
+    remaining = None
+    source = ""
+    for key in _CREDIT_REMAINING_KEYS:
+        if credits.get(key) not in (None, ""):
+            remaining = _safe_int(credits.get(key))
+            source = key
+            break
+    if remaining is None and has_parts:
+        remaining = parts_sum
+        source = "parts_sum(free+boost+event+membership)"
+    if remaining is None:
+        remaining = total
+        source = total_key or "none"
+    return {
+        "credits": credits,
+        "remaining_credits": remaining,
+        "remaining_source": source,
+        "total_credits": total,
+        "parts": parts,
+        "parts_sum": parts_sum,
+        "fields": {k: v for k, v in credits.items() if isinstance(v, (int, float)) or (isinstance(v, str) and v.replace(".", "", 1).isdigit())},
+    }
+
 def _total_credits_from_state(state: dict[str, Any] | None) -> int | None:
     if not isinstance(state, dict):
         return None
-    candidates: list[Any] = []
-    credits = state.get("credits")
-    if isinstance(credits, dict):
-        candidates.extend((credits.get("totalCredits"), credits.get("total_credits")))
+    if isinstance(state.get("credits"), dict) and state["credits"]:
+        return parse_freebeat_credits(state["credits"])["remaining_credits"]
+    if isinstance(state.get("credits_payload"), dict) and state["credits_payload"]:
+        return parse_freebeat_credits(state["credits_payload"])["remaining_credits"]
     for container in (state.get("summary"), state.get("account_overview"), state):
         if isinstance(container, dict):
-            candidates.extend((container.get("total_credits"), container.get("remaining_credits")))
-    for value in candidates:
-        if value not in (None, ""):
-            return _safe_int(value, 0)
+            for key in ("remaining_credits", "total_credits"):
+                if container.get(key) not in (None, ""):
+                    return _safe_int(container.get(key), 0)
     return None
 
 
@@ -429,11 +498,13 @@ def summarize_freebeat_account_state(state: dict[str, Any], *, fallback_email: s
     user_id = str(state.get("user_id") or login_data.get("userId") or login_data.get("user_id") or "").strip()
     expire_time = login_data.get("expireTime") or state.get("expire_time") or state.get("token_expire_time_ms")
 
-    total_credits = _credit_value(credits, "totalCredits")
-    free_credits = _credit_value(credits, "free")
-    boost_credits = _credit_value(credits, "boost")
-    event_credits = _credit_value(credits, "event")
-    membership_credits = _credit_value(credits, "membership")
+    parsed_credits = parse_freebeat_credits(credits)
+    credits = parsed_credits["credits"] or credits
+    total_credits = parsed_credits["remaining_credits"]
+    free_credits = parsed_credits["parts"]["free"]
+    boost_credits = parsed_credits["parts"]["boost"]
+    event_credits = parsed_credits["parts"]["event"]
+    membership_credits = parsed_credits["parts"]["membership"]
     subscription_type = str(credits.get("userSubscriptionType") or login_data.get("member") or "0").strip()
     is_member = _boolish(login_data.get("vip")) or membership_credits > 0 or subscription_type not in {"", "0", "free"}
     plan_name = "Member" if is_member else "Free"
@@ -459,6 +530,8 @@ def summarize_freebeat_account_state(state: dict[str, Any], *, fallback_email: s
         "plan_state": plan_state,
         "remaining_credits": str(total_credits),
         "total_credits": total_credits,
+        "credits_total_raw": parsed_credits["total_credits"],
+        "credits_remaining_source": parsed_credits["remaining_source"],
         "free_credits": free_credits,
         "boost_credits": boost_credits,
         "event_credits": event_credits,
@@ -524,20 +597,12 @@ def extract_freebeat_account_context(account: Account | Any) -> dict[str, str]:
     )
     return {
         "token": str(token or "").strip(),
-        "access_token": str(extra.get("access_token") or extra.get("accessToken") or token or "").strip(),
+        "access_token": str(overview.get("access_token") or overview.get("accessToken") or cookie_token or extra.get("access_token") or extra.get("accessToken") or token or "").strip(),
         "device_token": str(extra.get("device_token") or extra.get("deviceToken") or "").strip(),
         "user_id": str(extra.get("user_id") or extra.get("userId") or getattr(account, "user_id", "") or "").strip(),
         "email": str(extra.get("email") or getattr(account, "email", "") or "").strip(),
         "expire_time": str(extra.get("expire_time") or extra.get("expireTime") or "").strip(),
-        "cookies": _cookie_header_from_any(
-            extra.get("cookies")
-            or extra.get("cookie_header")
-            or extra.get("freebeat_cookies")
-            or legacy_extra.get("cookies")
-            or legacy_extra.get("cookie_header")
-            or overview.get("cookies")
-            or overview.get("cookie_header")
-        ),
+        "cookies": cookies_header,
     }
 
 
@@ -1068,10 +1133,16 @@ class FreebeatClient:
         if not token:
             raise RuntimeError("缺少 Freebeat token")
         credits_payload = self.find_credits(token, timeout_seconds=timeout_seconds)
+        parsed = parse_freebeat_credits(credits_payload)
+        self.log(
+            "Freebeat findCredits 字段: "
+            f"{parsed['fields']} -> remaining={parsed['remaining_credits']} "
+            f"(来源 {parsed['remaining_source']}, 分项和={parsed['parts_sum']}, totalRaw={parsed['total_credits']})"
+        )
         signin_payload = self.signin_status(token, timeout_seconds=timeout_seconds)
         state = {
             "token": token,
-            "credits": dict(credits_payload.get("data") or {}),
+            "credits": parsed["credits"],
             "signin_status": dict(signin_payload.get("data") or {}),
             "credits_payload": credits_payload,
             "signin_payload": signin_payload,
