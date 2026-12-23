@@ -586,6 +586,17 @@ def extract_freebeat_account_context(account: Account | Any) -> dict[str, str]:
     extra = dict(getattr(account, "extra", {}) or {})
     overview = extra.get("account_overview") if isinstance(extra.get("account_overview"), dict) else {}
     legacy_extra = overview.get("legacy_extra") if isinstance(overview.get("legacy_extra"), dict) else {}
+    cookies_header = _cookie_header_from_any(
+        overview.get("cookies") or overview.get("cookie_header")
+        or extra.get("cookies") or extra.get("cookie_header") or extra.get("freebeat_cookies")
+        or legacy_extra.get("cookies") or legacy_extra.get("cookie_header")
+    )
+    cookie_token = ""
+    for pair in cookies_header.split(";"):
+        _name, _, _value = pair.strip().partition("=")
+        if _name == "authToken" and _value:
+            cookie_token = _value
+            break
     token = (
         extra.get("access_token")
         or extra.get("accessToken")
