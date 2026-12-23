@@ -457,3 +457,45 @@ def test_functional_app_page_not_onboarding():
     assert not is_functional_app_page("https://elevenlabs.io/app/sign-in")
     assert is_onboarding_url("https://elevenlabs.io/app/onboarding")
     assert is_onboarding_page("https://elevenlabs.io/app/onboarding", "")
+
+
+def test_promo_offer_popup_close_pick():
+    from core.google_profile import is_promo_offer_text, pick_promo_close_candidate
+    assert is_promo_offer_text("Your first music video is free 40% OFF Claim 40% off")
+    assert is_promo_offer_text("Welcome offer: 40% off Ultimate · $23.99 first month")
+    assert not is_promo_offer_text("Home Voices Studio Create a new voice")
+    cands = [
+        {"label": "Make my free video", "x": 500, "y": 700, "w": 200, "h": 48},
+        {"label": "Claim 40% off", "x": 700, "y": 700, "w": 180, "h": 48},
+        {"label": "Close", "x": 850, "y": 180, "w": 36, "h": 36},
+        {"label": "", "x": 60, "y": 700, "w": 40, "h": 40},
+    ]
+    picked = pick_promo_close_candidate(cands)
+    assert picked["label"] == "Close"
+    # 无 Close 标签时取右上无文本小图标，仍不碰 Claim
+    picked2 = pick_promo_close_candidate([
+        {"label": "Claim 40% off", "x": 700, "y": 700, "w": 36, "h": 36},
+        {"label": "", "x": 850, "y": 180, "w": 36, "h": 36},
+        {"label": "×", "x": 820, "y": 200, "w": 30, "h": 30},
+    ])
+    assert picked2["label"] == "×"
+    assert pick_promo_close_candidate([
+        {"label": "Claim 40% off", "x": 700, "y": 700, "w": 36, "h": 36},
+    ]) is None
+
+
+def test_account_row_candidate_and_click_points():
+    from core.google_profile import account_row_click_point, pick_account_row_candidate
+    email = "t.perezbryce14@uvarioml.omlo.us"
+    cands = [
+        {"text": email, "x": 700, "y": 380, "w": 260, "h": 20},          # 邮箱文本子元素
+        {"text": f"Tyler Perez Bryce {email}", "x": 700, "y": 370, "w": 460, "h": 72},  # 整行
+        {"text": "Use another account", "x": 700, "y": 440, "w": 460, "h": 56},
+        {"text": f"Choose an account {email} Use another account", "x": 640, "y": 400, "w": 900, "h": 500},
+    ]
+    row = pick_account_row_candidate(cands, email)
+    assert (row["w"], row["h"]) == (460, 72)
+    assert account_row_click_point(row, 0) == (700, 370)
+    assert account_row_click_point(row, 1)[0] > 700      # 右侧
+    assert account_row_click_point(row, 2)[0] < 560      # 头像区
+    assert pick_account_row_candidate(cands, "nobody@example.com") is None

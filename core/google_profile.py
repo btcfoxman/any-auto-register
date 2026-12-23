@@ -1587,6 +1587,89 @@ def is_plan_page_text(text: str) -> bool:
     return any(marker in lowered for marker in _PLAN_PAGE_MARKERS)
 
 
+# 促销/offer 弹窗（Freebeat 引导 Submit 后 /callback 的 40% OFF 弹窗实测）：
+# 只点右上角关闭 X，绝不点 Claim/Make my free video 等付费/转化按钮。
+_PROMO_OFFER_MARKERS = (
+    "% off", "welcome offer", "special offer", "limited-time offer",
+    "limited time offer", "discount auto-applied", "claim your discount",
+    "your first music video is free", "make my free video", "claim 40% off",
+    "no card needed", "first month", "优惠", "限时优惠", "折扣",
+)
+_PROMO_CLOSE_EXCLUDE = (
+    "claim", "make my", "buy", "subscribe", "upgrade", "get started",
+    "start", "领取", "购买", "订阅", "升级",
+)
+
+
+def is_promo_offer_text(text: str) -> bool:
+    """页面是否出现促销/offer 弹窗文案（纯函数）。"""
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in _PROMO_OFFER_MARKERS)
+
+
+def pick_promo_close_candidate(candidates: list[dict]) -> dict | None:
+    """从可见按钮候选里挑弹窗关闭 X（纯函数）：aria-label Close/Dismiss、
+    ×/✕ 文本，或无文本小图标按钮；排除 Claim/购买类，优先右上。"""
+    best = None
+    best_score = None
+    for cand in candidates or []:
+        label = " ".join(str(cand.get("label") or "").split()).strip()
+        lowered = label.lower()
+        if any(m in lowered for m in _PROMO_CLOSE_EXCLUDE):
+            continue
+        try:
+            x, y = float(cand.get("x") or 0), float(cand.get("y") or 0)
+            w, h = float(cand.get("w") or 0), float(cand.get("h") or 0)
+        except (TypeError, ValueError):
+            continue
+        if w <= 0 or h <= 0 or w > 80 or h > 80:
+            continue
+        is_close_label = (
+            lowered in {"×", "✕", "x", "close", "dismiss", "关闭"}
+            or lowered.startswith(("close ", "dismiss "))
+            or "close" == lowered.strip(" ×✕")
+        )
+        is_icon = not label and w <= 64 and h <= 64
+        if not (is_close_label or is_icon):
+            continue
+        # 右上优先：x 越大、y 越小越好；明确 Close 标签再加权
+        score = x - y * 2 + (10000 if is_close_label else 0)
+        if best_score is None or score > best_score:
+            best, best_score = cand, score
+    return best
+
+
+def _dismiss_promo_popup(page, log_fn) -> bool:
+    """识别到促销弹窗时点右上角关闭 X（通用，任何站点）。点到返回 True。"""
+    try:
+        candidates = page.evaluate(
+            """() => {
+              const out = [];
+              for (const el of document.querySelectorAll(
+                  'button,[role="button"],a,[aria-label]')) {
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0 || r.width > 80 || r.height > 80) continue;
+                const label = ((el.getAttribute('aria-label') || el.innerText || '')
+                  .trim().replace(/\\s+/g, ' '));
+                if (label.length > 40) continue;
+                out.push({label, x: r.left + r.width / 2, y: r.top + r.height / 2,
+                          w: r.width, h: r.height});
+              }
+              return out;
+            }"""
+        ) or []
+    except Exception:
+        candidates = []
+    cand = pick_promo_close_candidate(candidates)
+    if not cand:
+        log_fn("促销弹窗未找到关闭 X 候选")
+        return False
+    log_fn(f"促销弹窗点关闭 X: label={cand.get('label')!r} @({cand.get('x'):.0f},{cand.get('y'):.0f})")
+    human_click(page, cand["x"], cand["y"])
+    _safe_wait(page, 1200)
+    return True
+
+
 def is_avoid_onboarding_option(text: str) -> bool:
     lowered = str(text or "").lower()
     return any(marker in lowered for marker in _ONBOARDING_AVOID_MARKERS)
@@ -1839,18 +1922,128 @@ def _handle_onboarding(page, log_fn) -> str:
     return clicked
 
 
+def pick_account_row_candidate(candidates: list[dict], email: str) -> dict | None:
+    """从含邮箱文本的元素候选里挑账号整行（纯函数）：宽>=200、高 30-160
+    的最小面积行；没有整行时退到含邮箱的最小元素。"""
+    rows = []
+    for cand in candidates or []:
+        if str(email or "").lower() not in str(cand.get("text") or "").lower():
+            continue
+        try:
+            w, h = float(cand.get("w") or 0), float(cand.get("h") or 0)
+            x, y = float(cand.get("x") or 0), float(cand.get("y") or 0)
+        except (TypeError, ValueError):
+            continue
+        if w <= 0 or h <= 0:
+            continue
+        rows.append({**cand, "x": x, "y": y, "w": w, "h": h})
+    if not rows:
+        return None
+    whole = [r for r in rows if r["w"] >= 200 and 30 <= r["h"] <= 160]
+    pool = whole or rows
+    return min(pool, key=lambda r: r["w"] * r["h"])
+
+
+def account_row_click_point(row: dict, attempt: int) -> tuple[float, float]:
+    """账号行点击点轮换（纯函数）：中心 -> 右侧 -> 左侧头像区 -> 中心偏上。"""
+    x, y, w, h = row["x"], row["y"], row["w"], row["h"]
+    left = x - w / 2
+    points = [
+        (x, y),
+        (left + w * 0.82, y),
+        (left + min(36.0, w * 0.12), y),
+        (x, y - h * 0.22),
+    ]
+    return points[attempt % len(points)]
+
+
 def _select_google_account(browser: GoogleProfileBrowser, email: str, log_fn) -> bool:
-    """Google 账号选择器里点目标邮箱；没有选择器返回 False。"""
+    """Google 账号选择器里点目标邮箱整行；没有选择器返回 False。
+
+    CDP 下点邮箱文本子元素常不触发整行（ElevenLabs 选择器卡住实测）：
+    先 evaluate 扫描含邮箱的可点击祖先/整行取坐标 human_click，
+    重试时轮换点击点（中心/右侧/头像区）；仍失败打印可点击元素摘要。
+    """
     page = browser.active_page()
     if "accounts.google.com" not in (page.url or ""):
         return False
+    attempt = int(getattr(page, "_chooser_attempts", 0) or 0)
+    try:
+        page._chooser_attempts = attempt + 1
+    except Exception:
+        pass
+    scan = {}
+    try:
+        scan = page.evaluate(
+            """(email) => {
+              const rows = [], clickables = [];
+              const seen = new Set();
+              const push = (el) => {
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) return;
+                const key = [Math.round(r.left), Math.round(r.top),
+                             Math.round(r.width), Math.round(r.height)].join(',');
+                if (seen.has(key)) return;
+                seen.add(key);
+                rows.push({text: (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 160),
+                           x: r.left + r.width / 2, y: r.top + r.height / 2,
+                           w: r.width, h: r.height});
+              };
+              for (const el of document.querySelectorAll(
+                  '[data-email],[data-identifier]')) {
+                if ((el.getAttribute('data-email') || el.getAttribute('data-identifier') || '')
+                    .toLowerCase() === email.toLowerCase()) push(el);
+              }
+              for (const el of document.querySelectorAll('div,span,li,a,button')) {
+                if (!(el.innerText || '').toLowerCase().includes(email.toLowerCase())) continue;
+                let node = el;
+                for (let i = 0; i < 6 && node; i++) {
+                  push(node);
+                  node = node.parentElement;
+                }
+              }
+              for (const el of document.querySelectorAll(
+                  'a,button,[role="button"],[role="link"],[role="listitem"],li,[tabindex]')) {
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const label = (el.innerText || el.getAttribute('aria-label') || '')
+                  .trim().replace(/\\s+/g, ' ').slice(0, 60);
+                if (label) clickables.push(
+                  `${label} @(${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}) ${Math.round(r.width)}x${Math.round(r.height)}`);
+                if (clickables.length >= 12) break;
+              }
+              return {rows, clickables};
+            }""",
+            email,
+        ) or {}
+    except Exception as exc:
+        log_fn(f"Google 账号选择器扫描失败（第 {attempt + 1} 次）: {exc}")
+    row = pick_account_row_candidate(scan.get("rows") or [], email)
+    if row:
+        px, py = account_row_click_point(row, attempt)
+        log_fn(
+            f"Google 账号选择器点账号行（第 {attempt + 1} 次）: {email} "
+            f"行 {row['w']:.0f}x{row['h']:.0f} 点 ({px:.0f},{py:.0f})"
+        )
+        human_click(page, px, py)
+        page.wait_for_timeout(1800)
+        if "accountchooser" not in (page.url or "").lower():
+            log_fn(f"Google 账号选择器已选 {email}")
+            try:
+                page._chooser_attempts = 0
+            except Exception:
+                pass
+        else:
+            log_fn("Google 账号选择器点击未生效，仍停选择器页，将换点击点重试")
+        return True
+    # 兜底：旧 locator 点击
     for selector in (f'[data-email="{email}"]', f'[data-identifier="{email}"]'):
         try:
             locator = page.locator(selector).first
             if locator.count() and locator.is_visible():
                 locator.click(timeout=3000)
                 page.wait_for_timeout(1800)
-                log_fn(f"Google 账号选择器已选 {email}")
+                log_fn(f"Google 账号选择器已选 {email}（locator 兜底）")
                 return True
         except Exception:
             continue
@@ -1859,10 +2052,14 @@ def _select_google_account(browser: GoogleProfileBrowser, email: str, log_fn) ->
         if locator.count() and locator.is_visible():
             locator.click(timeout=3000)
             page.wait_for_timeout(1800)
-            log_fn(f"Google 账号选择器已选 {email}")
+            log_fn(f"Google 账号选择器已选 {email}（文本兜底）")
             return True
     except Exception:
         pass
+    log_fn(
+        f"Google 账号选择器未找到 {email} 账号行（第 {attempt + 1} 次），"
+        f"可点击元素: {' | '.join(scan.get('clickables') or []) or '(无)'}"
+    )
     return False
 
 
@@ -1946,6 +2143,9 @@ def authorize_site(
         callback_since = 0.0
         onboarding_stall = 0
         returned_from_checkout = False
+        promo_dismissals = 0
+        chooser_attempts = 0
+        last_chooser_attempt = 0.0
         while time.time() < deadline:
             page = browser.active_page()
             if page.is_closed():
@@ -2013,10 +2213,22 @@ def authorize_site(
             if on_google:
                 # 只在真选择器页点账号；同意/继续页优先点 Continue/Allow，
                 # 否则点顶部账号 chip 会在选择器与同意页之间死循环。
-                if is_account_chooser(current_url, text) and _select_google_account(browser, email, log_fn):
-                    trace.append("google_account_selected")
-                    last_progress = time.time()
-                    continue
+                # 仍停选择器页说明没选上：间隔重试整行点击（换点击点），
+                # 不因 trace 已有 google_account_selected 就跳过。
+                if is_account_chooser(current_url, text):
+                    if chooser_attempts < 10 and time.time() - last_chooser_attempt >= 3:
+                        chooser_attempts += 1
+                        last_chooser_attempt = time.time()
+                        if _select_google_account(browser, email, log_fn):
+                            trace.append("google_account_selected")
+                            last_progress = time.time()
+                            continue
+                    elif chooser_attempts >= 10 and "google_chooser_gave_up" not in trace:
+                        trace.append("google_chooser_gave_up")
+                        log_fn("Google 账号选择器多次点击未生效，转其他推进方式")
+                    else:
+                        _safe_wait(page, 1200)
+                        continue
                 state = classify_google_page(current_url, text, email)
                 if state != last_state:
                     trace.append(f"google:{state}")
@@ -2077,6 +2289,16 @@ def authorize_site(
                 _safe_wait(page, 1200)
                 continue
 
+            # 促销/offer 弹窗（Freebeat Submit 后 /callback 40% OFF 实测）：
+            # 通用关右上角 X，绝不点 Claim；关闭后下一轮按会话确立收尾。
+            if is_promo_offer_text(text) and promo_dismissals < 5:
+                promo_dismissals += 1
+                trace.append("promo_popup_dismiss")
+                log_fn(f"{preset.name} 出现促销弹窗，关闭之（第 {promo_dismissals} 次）")
+                _dismiss_promo_popup(page, log_fn)
+                last_progress = time.time()
+                continue
+
             if on_site:
                 if "on_site" not in trace:
                     trace.append("on_site")
@@ -2097,11 +2319,15 @@ def authorize_site(
                 has_signin = any(t.lower() in text.lower() for t in ("sign in", "log in", "登录"))
                 # 会话已确立且已在功能页/计划页/非引导页：立即成功收尾关闭，
                 # 不把导航当引导选项点到超时（ElevenLabs /app/home 实测）。
-                if session_established and not is_auth_callback_url(current_url) and (
-                    is_functional_app_page(current_url, text)
-                    or (is_plan_page_text(text) and not is_onboarding_url(current_url))
-                    or (onboarding_rounds > 0 and not is_onboarding_url(current_url))
-                    or returned_from_checkout
+                if session_established and (
+                    promo_dismissals >= 5
+                    or promo_dismissals > 0 and not is_promo_offer_text(text)
+                    or not is_auth_callback_url(current_url) and (
+                        is_functional_app_page(current_url, text)
+                        or (is_plan_page_text(text) and not is_onboarding_url(current_url))
+                        or (onboarding_rounds > 0 and not is_onboarding_url(current_url))
+                        or returned_from_checkout
+                    )
                 ):
                     state_name = "onboarding_incomplete" if is_plan_page_text(text) else "authorized"
                     try:
