@@ -105,7 +105,16 @@ def build_chromium_args(
     headless: bool = False,
     ignore_https_errors: bool = False,
 ) -> list[str]:
-    """vid2api LoginDesktop 同款 flags（窗口 1280x800 对齐 VNC 桌面）。"""
+    """vid2api LoginDesktop 同款 flags（窗口 1280x800 对齐 VNC 桌面）。
+
+    与 vid2api app/browser.py、app/browser_login.py 对照一致：
+    --no-sandbox/--disable-dev-shm-usage/--password-store=basic/
+    --no-first-run/--no-default-browser-check。--no-sandbox 的黄色
+    警告条现代 Chromium 无 flag 可隐藏（--disable-infobars 早已失效，
+    vid2api 也不带），警告条本身不进页面 DOM/指纹；自动化特征靠
+    --disable-blink-features=AutomationControlled 去掉
+    navigator.webdriver，且不传 --enable-automation。
+    """
     args = [
         executable,
         f"--user-data-dir={profile_dir}",

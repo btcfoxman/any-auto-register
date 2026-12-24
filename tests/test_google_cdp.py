@@ -17,6 +17,12 @@ def test_build_args_headed_vnc():
     assert "--remote-debugging-address=127.0.0.1" in args
     assert "--disable-blink-features=AutomationControlled" in args
     assert "--no-sandbox" in args
+    # vid2api 同款：首启/默认浏览器检查关掉，不带自动化开关
+    assert "--no-first-run" in args
+    assert "--no-default-browser-check" in args
+    assert "--disable-dev-shm-usage" in args
+    assert "--password-store=basic" in args
+    assert not any("enable-automation" in a for a in args)
     assert not any(a.startswith("--headless") for a in args)
     assert args[-1] == "about:blank"
 

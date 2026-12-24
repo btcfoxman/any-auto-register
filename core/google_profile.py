@@ -1032,6 +1032,50 @@ def is_cloudflare_challenge(url: str, title: str, text: str) -> bool:
     )
 
 
+# Vercel Security Checkpoint（Freebeat /callback 实测 2026-12-25）：
+# 「Failed to verify your browser / Code 11 / Vercel Security Checkpoint」。
+# 与 CF 不同它没有可点的 widget，靠 JS 自动验证后跳转；callback 是一次性
+# 的，等待期间绝不刷新/乱点。等满仍不过按 challenge_required 返回，
+# 触发既有代理轮换后整轮重跑授权（重新 Continue with Google 拿新
+# callback），不要刷新旧 callback。
+VERCEL_CHECKPOINT_WAIT_SECONDS = 60
+
+_VERCEL_CHECKPOINT_MARKERS = (
+    "vercel security checkpoint",
+    "failed to verify your browser",
+    "verifying your browser",
+)
+
+
+def is_vercel_checkpoint(url: str, title: str, text: str) -> bool:
+    """页面是否 Vercel Security Checkpoint（纯函数，任何站点通用）。
+
+    「Code 11」单独出现太泛（普通错误页也有），必须伴随 checkpoint
+    文案或 .well-known/vercel/security URL 才算命中。"""
+    lowered_url = str(url or "").lower()
+    if ".well-known/vercel/security" in lowered_url:
+        return True
+    lowered = f"{title}\n{text}".lower()
+    return any(marker in lowered for marker in _VERCEL_CHECKPOINT_MARKERS)
+
+
+def vercel_checkpoint_code(text: str) -> str:
+    """从 checkpoint 页文本提取 Code 编号（纯函数），没有返回空。"""
+    match = re.search(r"\bcode\s*[:#]?\s*(\d+)\b", str(text or ""), re.I)
+    return match.group(1) if match else ""
+
+
+def vercel_checkpoint_action(
+    seen_since: float, now: float,
+    wait_seconds: float = VERCEL_CHECKPOINT_WAIT_SECONDS,
+) -> str:
+    """checkpoint 等待判定（纯函数）：未等满耐心等（不刷新不点），
+    等满放弃并按 challenge_required 返回触发代理轮换。"""
+    if seen_since and now - seen_since >= max(0.0, float(wait_seconds)):
+        return "give_up"
+    return "wait"
+
+
 def _load_cf_hook(spec: str) -> Callable[..., bool] | None:
     """google_cf_hook = 'module:function'，用户已有过 CF 代码的挂载点。
 
@@ -2146,6 +2190,8 @@ def authorize_site(
         promo_dismissals = 0
         chooser_attempts = 0
         last_chooser_attempt = 0.0
+        vercel_since = 0.0
+        vercel_last_log = 0.0
         while time.time() < deadline:
             page = browser.active_page()
             if page.is_closed():
@@ -2158,6 +2204,69 @@ def authorize_site(
                 title = page.title()
             except Exception:
                 pass
+
+            # Vercel Security Checkpoint（任何站点，Freebeat /callback 实测）：
+            # 无可点 widget，耐心等自动验证跳转；callback 一次性，等待期间
+            # 绝不刷新/乱点。等满仍失败按 challenge_required 返回，触发
+            # 代理轮换后整轮重跑授权拿新 callback，不刷新旧 callback。
+            if is_vercel_checkpoint(current_url, title, text):
+                now = time.time()
+                code = vercel_checkpoint_code(text)
+                if not vercel_since:
+                    vercel_since = now
+                    vercel_last_log = now
+                    trace.append("vercel_checkpoint")
+                    # 等待预算不被授权总超时吃掉
+                    deadline = max(deadline, now + VERCEL_CHECKPOINT_WAIT_SECONDS + 10)
+                    log_fn(
+                        f"{preset.name} 命中 Vercel Security Checkpoint"
+                        f"{f'（Code {code}）' if code else ''}，"
+                        f"耐心等待自动验证最多 {VERCEL_CHECKPOINT_WAIT_SECONDS}s"
+                        "（不刷新、不点击，callback 一次性）"
+                    )
+                if vercel_checkpoint_action(
+                    vercel_since, now, VERCEL_CHECKPOINT_WAIT_SECONDS
+                ) == "give_up":
+                    shot = browser.screenshot("vercel-checkpoint")
+                    _write_profile_meta(browser.profile_dir, {
+                        "email": email,
+                        f"site_{preset.name}_state": "challenge_required",
+                        f"site_{preset.name}_checked_at": utcnow_iso(),
+                    })
+                    log_fn(
+                        f"{preset.name} vercel_checkpoint 等待 "
+                        f"{VERCEL_CHECKPOINT_WAIT_SECONDS}s 仍未通过"
+                        f"{f'（Code {code}）' if code else ''}，"
+                        "按 challenge_required 返回，换代理后整轮重试授权"
+                    )
+                    return {
+                        "ok": False, "state": "challenge_required",
+                        "site": preset.name, "email": email,
+                        "message": (
+                            f"{preset.name} 命中 Vercel Security Checkpoint"
+                            f"{f'（Code {code}）' if code else ''}，等待自动验证未通过；"
+                            "换代理 IP 后整轮重试授权（重新 Continue with Google "
+                            "拿新 callback，不刷新旧 callback，profile 会话已保留）"
+                        ),
+                        "screenshot": shot, "trace": trace,
+                        "cookies": browser.cookies(preset.cookie_domains),
+                        "cookie_header": browser.cookie_header(preset.cookie_domains),
+                        "final_url": current_url,
+                    }
+                if now - vercel_last_log >= 15:
+                    vercel_last_log = now
+                    log_fn(
+                        f"{preset.name} vercel_checkpoint 等待中 "
+                        f"({int(now - vercel_since)}/{VERCEL_CHECKPOINT_WAIT_SECONDS}s)"
+                    )
+                last_progress = now
+                _safe_wait(page, 2000)
+                continue
+            if vercel_since:
+                log_fn(f"{preset.name} Vercel Security Checkpoint 已通过，继续授权")
+                trace.append("vercel_checkpoint_passed")
+                vercel_since = 0.0
+                last_progress = time.time()
 
             if is_cloudflare_challenge(current_url, title, text):
                 trace.append("cloudflare_challenge")

@@ -483,7 +483,7 @@ class GoogleAccountsService:
         if site == "elevenlabs" and not url:
             from core.config_store import config_store
             url = str(config_store.get("elevenlabs_site_url", "") or "").strip()
-        # CF 验证器未通过多为出口 IP 被限制（人工点击同样失败）：自动轮换
+        # CF/Vercel checkpoint 未通过多为出口 IP 被限制（人工点击同样失败）：自动轮换
         # 代理 IP 后重跑授权（profile 保留，只换出口），最多重试配置次数。
         retries = max(0, int(getattr(config, "cf_rotate_retries", 2) or 0))
         result: dict[str, Any] = {}
@@ -495,12 +495,12 @@ class GoogleAccountsService:
             self._report_proxy(config, bool(result.get("ok")))
             if result.get("ok") or result.get("state") != "challenge_required" or attempt >= retries:
                 break
-            log_fn(f"CF 未通过，切换代理 IP 后重试 ({attempt + 1}/{retries})")
+            log_fn(f"验证未通过（CF/Vercel checkpoint），切换代理 IP 后整轮重试授权 ({attempt + 1}/{retries})")
             try:
                 new_proxy, _source = self._rotate_proxy(account_id, log_fn=log_fn)
             except Exception as exc:
                 result["message"] = (
-                    f"{result.get('message') or 'CF 验证未通过'}；自动切换代理失败: {exc}"
+                    f"{result.get('message') or '验证未通过'}；自动切换代理失败: {exc}"
                 )
                 break
             config.proxy = new_proxy

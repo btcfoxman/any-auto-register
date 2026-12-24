@@ -499,3 +499,90 @@ def test_account_row_candidate_and_click_points():
     assert account_row_click_point(row, 1)[0] > 700      # 右侧
     assert account_row_click_point(row, 2)[0] < 560      # 头像区
     assert pick_account_row_candidate(cands, "nobody@example.com") is None
+
+
+def test_vercel_checkpoint_detection():
+    from core.google_profile import (
+        is_vercel_checkpoint,
+        vercel_checkpoint_action,
+        vercel_checkpoint_code,
+    )
+    # Freebeat /callback 实测页
+    text = "Failed to verify your browser\nCode 11\nVercel Security Checkpoint | iad1::..."
+    assert is_vercel_checkpoint("https://freebeat.ai/callback?state=x", "", text)
+    assert is_vercel_checkpoint(
+        "https://freebeat.ai/.well-known/vercel/security/checkpoint", "", "")
+    assert is_vercel_checkpoint("https://example.com/", "", "Verifying your browser...")
+    # 「Code 11」单独出现不算（普通错误页），正常页不误判
+    assert not is_vercel_checkpoint("https://freebeat.ai/", "Freebeat", "Error Code 11 Sign in")
+    assert not is_vercel_checkpoint("https://freebeat.ai/", "Freebeat", "Sign in Continue with Google")
+    assert vercel_checkpoint_code(text) == "11"
+    assert vercel_checkpoint_code("no code here") == ""
+    # 等待判定：未满 60s 耐心等，等满放弃触发代理轮换
+    assert vercel_checkpoint_action(1000.0, 1059.0) == "wait"
+    assert vercel_checkpoint_action(1000.0, 1060.0) == "give_up"
+    assert vercel_checkpoint_action(0.0, 9999.0) == "wait"
+
+
+def test_authorize_vercel_checkpoint_returns_challenge_required(tmp_path, monkeypatch):
+    """callback 页 Vercel checkpoint 等满仍失败：返回 challenge_required
+    （触发既有代理轮换整轮重试），不刷新旧 callback、不假装成功。"""
+    from types import SimpleNamespace
+
+    import core.google_profile as gp
+
+    class FakePage:
+        url = "https://freebeat.ai/callback?state=once"
+
+        def is_closed(self):
+            return False
+
+        def title(self):
+            return ""
+
+        def evaluate(self, _js):
+            return "Failed to verify your browser\nCode 11\nVercel Security Checkpoint"
+
+        def reload(self, **_kw):  # 绝不能刷新一次性 callback
+            raise AssertionError("must not reload callback")
+
+    class FakeBrowser:
+        profile_dir = tmp_path
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def goto(self, _url):
+            pass
+
+        def active_page(self):
+            return FakePage()
+
+        def screenshot(self, _name):
+            return ""
+
+        def cookies(self, _domains):
+            return []
+
+        def cookie_header(self, _domains):
+            return ""
+
+    monkeypatch.setattr(gp, "GoogleProfileBrowser", lambda *a, **k: FakeBrowser())
+    monkeypatch.setattr(
+        gp, "_login_google_in_browser",
+        lambda *a, **k: SimpleNamespace(ok=True, trace=[]),
+    )
+    monkeypatch.setattr(gp, "VERCEL_CHECKPOINT_WAIT_SECONDS", 0)
+    logs = []
+    result = gp.authorize_site(
+        "a@example.com", "pw", gp.GoogleProfileConfig(profile_root=str(tmp_path)),
+        site="freebeat", log_fn=logs.append,
+    )
+    assert result["ok"] is False
+    assert result["state"] == "challenge_required"
+    assert "vercel_checkpoint" in result["trace"]
+    assert "Code 11" in result["message"]
+    assert any("vercel_checkpoint" in line for line in logs)

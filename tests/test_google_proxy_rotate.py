@@ -93,7 +93,7 @@ def test_authorize_rotates_and_retries_until_success(monkeypatch):
     assert result["ok"]
     assert calls["authorize"] == 3 and calls["rotate"] == 2
     assert calls["proxies"] == [CURRENT, NEW, NEW]
-    assert any("切换代理 IP 后重试 (1/2)" in line for line in logs)
+    assert any("切换代理 IP 后整轮重试授权 (1/2)" in line for line in logs)
 
 
 def test_authorize_retry_cap(monkeypatch):
