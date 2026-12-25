@@ -16,7 +16,7 @@ import os
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
-_PUBLIC_PREFIXES = ("/api/health", "/api/ready", "/api/auth/", "/api/google-browser/")  # google-browser 网关自带 ticket 鉴权（新 tab 导航带不了 Bearer）
+_PUBLIC_PREFIXES = ("/api/health", "/api/ready", "/api/auth/", "/api/google-browser/", "/api/external/")  # external 自带 X-API-Key/管理员鉴权  # google-browser 网关自带 ticket 鉴权（新 tab 导航带不了 Bearer）
 
 
 def _get_password() -> str:

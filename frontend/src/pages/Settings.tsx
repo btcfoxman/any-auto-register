@@ -339,6 +339,12 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
         { key: 'google_tkvip_goods_list', label: '商品/规格组', type: 'tkvip_goods_list' },
       ],
     }, {
+      section: '外部触发接口',
+      desc: '外部系统 POST /api/external/google/register 触发取号+登录+自动授权，请求头 X-API-Key 带此 token（不暴露管理员密码）；留空则只能用管理员鉴权触发。',
+      items: [
+        { key: 'external_api_token', label: '外部 API Token', secret: true, placeholder: '自定义一串随机字符串' },
+      ],
+    }, {
       section: 'Profile 登录与保活',
       desc: '每个 Google 账号一个持久浏览器 profile（默认 data/google_profiles），后台周期性打开刷新会话，失效时自动重登；登录中的开通两步验证等提示自动跳过。',
       items: [

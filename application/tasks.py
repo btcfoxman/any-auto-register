@@ -27,6 +27,7 @@ TASK_TYPE_REGISTER = "register"
 TASK_TYPE_ACCOUNT_CHECK = "account_check"
 TASK_TYPE_ACCOUNT_CHECK_ALL = "account_check_all"
 TASK_TYPE_PLATFORM_ACTION = "platform_action"
+TASK_TYPE_GOOGLE_REGISTER = "google_register"
 
 TASK_STATUS_PENDING = "pending"
 TASK_STATUS_CLAIMED = "claimed"
@@ -271,6 +272,32 @@ def create_platform_action_task(payload: dict[str, Any]) -> dict[str, Any]:
         payload=payload,
         progress_total=1,
     )
+
+
+def create_google_register_task(payload: dict[str, Any]) -> dict[str, Any]:
+    """外部触发 Google 授权自动注册任务（tkvip 取号->登录->自动授权）。"""
+    count = max(1, min(int(payload.get("count", 1) or 1), 50))
+    return create_task(
+        task_type=TASK_TYPE_GOOGLE_REGISTER,
+        platform="google",
+        payload={**payload, "count": count},
+        progress_total=count,
+    )
+
+
+def claim_task(task_id: str) -> bool:
+    """同步模式专用：原子地把 pending 任务 claim 到自己手里，防调度器重复执行。"""
+    claimed = False
+
+    def _update(task: TaskModel) -> None:
+        nonlocal claimed
+        if task.status == TASK_STATUS_PENDING:
+            task.status = TASK_STATUS_CLAIMED
+            task.started_at = task.started_at or _utcnow()
+            claimed = True
+
+    _mutate_task(task_id, _update)
+    return claimed
 
 
 def get_task(task_id: str) -> Optional[dict[str, Any]]:
@@ -802,12 +829,55 @@ def execute_task(task_id: str) -> None:
         TASK_TYPE_ACCOUNT_CHECK: _execute_account_check_task,
         TASK_TYPE_ACCOUNT_CHECK_ALL: _execute_account_check_all_task,
         TASK_TYPE_PLATFORM_ACTION: _execute_platform_action_task,
+        TASK_TYPE_GOOGLE_REGISTER: _execute_google_register_task,
     }
     handler = handlers.get(task_type)
     if not handler:
         logger.finish(TASK_STATUS_FAILED, error=f"未知任务类型: {task_type}")
         return
     handler(payload, logger)
+
+
+def _execute_google_register_task(payload: dict[str, Any], logger: TaskLogger) -> None:
+    """外部触发：复用 acquire+login+auto_authorize 链，结果摘要脱敏落任务。"""
+    from application.external_google import (
+        build_external_overrides,
+        summarize_external_register_result,
+    )
+    from application.google_accounts import GoogleAccountsService
+
+    count = max(1, min(int(payload.get("count", 1) or 1), 50))
+    overrides = build_external_overrides(
+        proxy=str(payload.get("proxy") or ""),
+        auto_authorize=payload.get("auto_authorize"),
+        sites=payload.get("sites"),
+    )
+    logger.log(f"[外部触发] Google 授权自动注册 count={count} sites={payload.get('sites')} auto_authorize={payload.get('auto_authorize')}")
+    try:
+        result = GoogleAccountsService().acquire(
+            quantity=count, login_after=True, overrides=overrides, log_fn=logger.log,
+        )
+    except Exception as exc:
+        logger.record_error(str(exc))
+        logger.finish(TASK_STATUS_FAILED, error=str(exc))
+        return
+    summary = summarize_external_register_result(result)
+    logger.set_result_data(summary)
+    logger.set_progress(summary["total_count"], count)
+    for account in summary["accounts"]:
+        if account["google"]["ok"]:
+            logger.record_success()
+        else:
+            logger.record_error(
+                f"{account['email']} Google 登录未成功: {account['google']['state']} {account['google']['message']}"
+            )
+    if summary["success_count"] > 0:
+        logger.finish(TASK_STATUS_SUCCEEDED)
+    else:
+        logger.finish(
+            TASK_STATUS_FAILED,
+            error=f"取号 {summary['total_count']} 个但 Google 登录全部未成功，见任务日志",
+        )
 
 
 def _resolve_sms_provider_for_task(extra: dict[str, Any]) -> tuple[str, dict[str, Any]]:
