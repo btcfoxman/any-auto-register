@@ -216,15 +216,10 @@ class GoogleAccountsService:
         else:
             from core.proxy_pool import proxy_pool
 
-            seen: set[str] = set()
-            for _ in range(16):
-                candidate = str(proxy_pool.get_next() or "").strip()
-                if not candidate or candidate == current or candidate in seen:
-                    if candidate:
-                        seen.add(candidate)
-                    continue
+            # 排除当前代理后按负载均衡选最少使用的一个
+            candidate = str(proxy_pool.get_next(exclude={current}) or "").strip()
+            if candidate and candidate != current:
                 new_proxy, source = candidate, "静态代理池"
-                break
         if not new_proxy:
             raise ValueError(
                 "无可用新代理：动态 provider 未配置/返回当前代理，静态代理池为空或只有一个当前代理，"

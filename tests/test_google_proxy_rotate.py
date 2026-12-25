@@ -41,18 +41,22 @@ def test_rotate_prefers_dynamic_and_syncs_downstream(monkeypatch):
 def test_rotate_pool_excludes_current(monkeypatch):
     svc, saved = _service()
     monkeypatch.setattr("core.proxy_providers.get_dynamic_proxy", lambda extra=None: None)
-    draws = iter([CURRENT, CURRENT, NEW])
-    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": next(draws, NEW))
+    seen_exclude = []
+    def fake_get_next(region="", exclude=None):
+        seen_exclude.append(set(exclude or []))
+        return NEW
+    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", fake_get_next)
     monkeypatch.setattr("core.proxy_pool.proxy_pool.report_fail", lambda url: None)
     result = svc.rotate_proxy(7, log_fn=lambda *_: None)
     assert result["source"] == "静态代理池"
     assert saved[7]["google_proxy_url"] == NEW
+    assert seen_exclude == [{CURRENT}]  # 排除当前后负载均衡选最少
 
 
 def test_rotate_no_new_proxy_errors(monkeypatch):
     svc, saved = _service()
     monkeypatch.setattr("core.proxy_providers.get_dynamic_proxy", lambda extra=None: CURRENT)
-    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": CURRENT)
+    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="", exclude=None: None)
     with pytest.raises(ValueError, match="无可用新代理"):
         svc.rotate_proxy(7, log_fn=lambda *_: None)
     assert saved == {}

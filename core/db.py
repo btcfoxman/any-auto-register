@@ -296,6 +296,7 @@ class ProxyModel(SQLModel, table=True):
     region: str = ""
     success_count: int = 0
     fail_count: int = 0
+    assigned_count: int = 0  # 累计分配次数，代理池 least-used 负载均衡口径
     is_active: bool = True
     last_checked: Optional[datetime] = None
 
@@ -434,6 +435,7 @@ def init_db():
 
     _migrate_legacy_accounts_schema()
     _ensure_column("provider_definitions", "category", "TEXT DEFAULT ''")
+    _ensure_column("proxies", "assigned_count", "INTEGER DEFAULT 0")
     SQLModel.metadata.create_all(engine)
 
     with Session(engine) as session:

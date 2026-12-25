@@ -67,7 +67,7 @@ def test_register_task_does_not_use_proxy_pool_by_default(monkeypatch):
     saved: list[Account] = []
     resolved: list[str | None] = []
     _patch_register_task_common(monkeypatch, saved, resolved)
-    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": (_ for _ in ()).throw(AssertionError("proxy pool called")))
+    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="", **kwargs: (_ for _ in ()).throw(AssertionError("proxy pool called")))
 
     logger = _Logger()
     tasks._execute_register_task(
@@ -91,7 +91,7 @@ def test_register_task_can_use_proxy_pool_and_persists_resolved_proxy(monkeypatc
     resolved: list[str | None] = []
     events: list[tuple[str, str]] = []
     _patch_register_task_common(monkeypatch, saved, resolved)
-    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": "http://user:pass@1.2.3.4:8080")
+    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="", **kwargs: "http://user:pass@1.2.3.4:8080")
     monkeypatch.setattr("core.proxy_pool.proxy_pool.report_success", lambda url: events.append(("success", url)))
     monkeypatch.setattr("core.proxy_pool.proxy_pool.report_fail", lambda url: events.append(("fail", url)))
 
@@ -120,7 +120,7 @@ def test_register_task_preserves_platform_actual_proxy(monkeypatch):
     _patch_register_task_common(monkeypatch, saved, resolved)
     monkeypatch.setattr(
         "core.proxy_pool.proxy_pool.get_next",
-        lambda region="": "socks5://127.0.0.1:20001",
+        lambda region="", **kwargs: "socks5://127.0.0.1:20001",
     )
 
     class FakePlatform:
@@ -160,7 +160,7 @@ def test_register_task_fails_when_selected_proxy_pool_is_empty(monkeypatch):
     saved: list[Account] = []
     resolved: list[str | None] = []
     _patch_register_task_common(monkeypatch, saved, resolved)
-    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": None)
+    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="", **kwargs: None)
 
     logger = _Logger()
     tasks._execute_register_task(
@@ -185,7 +185,7 @@ def test_register_task_normalizes_socks_proxy_alias(monkeypatch):
     saved: list[Account] = []
     resolved: list[str | None] = []
     _patch_register_task_common(monkeypatch, saved, resolved)
-    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": (_ for _ in ()).throw(AssertionError("proxy pool called")))
+    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="", **kwargs: (_ for _ in ()).throw(AssertionError("proxy pool called")))
 
     logger = _Logger()
     tasks._execute_register_task(
@@ -219,7 +219,7 @@ def test_register_task_uses_primary_proxy_candidate_lazily(monkeypatch):
     ])
     calls: list[str] = []
 
-    def fake_get_next(region: str = ""):
+    def fake_get_next(region: str = "", **kwargs):
         proxy = next(proxies)
         calls.append(proxy)
         return proxy
@@ -295,7 +295,7 @@ def test_register_task_balances_proxy_pool_across_parallel_workers(monkeypatch):
     cursor = {"value": 0}
     cursor_lock = threading.Lock()
 
-    def fake_get_next(region: str = ""):
+    def fake_get_next(region: str = "", **kwargs):
         with cursor_lock:
             proxy = proxies[cursor["value"] % len(proxies)]
             cursor["value"] += 1
@@ -337,7 +337,7 @@ def test_higg_register_switches_proxy_after_captcha_risk(monkeypatch):
     )
     monkeypatch.setattr(
         "core.proxy_pool.proxy_pool.get_next",
-        lambda region="": next(proxies),
+        lambda region="", **kwargs: next(proxies),
     )
     monkeypatch.setattr(
         "core.proxy_pool.proxy_pool.report_success",
@@ -431,7 +431,7 @@ def test_freebeat_register_falls_back_direct_after_proxy_network_failure(monkeyp
     monkeypatch.setattr(tasks, "_auto_upload_cpa", lambda logger, account: None)
     monkeypatch.setattr(tasks, "_auto_push_any2api", lambda logger, account: None)
     monkeypatch.setattr(tasks, "_auto_sync_freebeat2api", lambda logger, account: None)
-    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="": "socks5://xray:20005")
+    monkeypatch.setattr("core.proxy_pool.proxy_pool.get_next", lambda region="", **kwargs: "socks5://xray:20005")
     monkeypatch.setattr("core.proxy_pool.proxy_pool.report_success", lambda url: events.append(("success", url)))
     monkeypatch.setattr("core.proxy_pool.proxy_pool.report_fail", lambda url: events.append(("fail", url)))
 
