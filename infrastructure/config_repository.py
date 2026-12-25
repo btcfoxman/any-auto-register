@@ -41,7 +41,7 @@ class ConfigRepository:
         "freebeat2api_enable_auto_maintenance",
         "account_low_quota_delete_ranges",
         "google_tkvip_base_url", "google_tkvip_api_key",
-        "google_tkvip_goods_id", "google_tkvip_sub_id",
+        "google_tkvip_goods_id", "google_tkvip_sub_id", "google_tkvip_goods_list",
         "google_profile_root", "google_browser_headless", "google_proxy_url", "google_use_proxy_pool",
         "google_browser_executable_path", "google_browser_channel",
         "google_login_timeout_seconds",

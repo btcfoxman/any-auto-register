@@ -302,14 +302,38 @@ class GoogleAccountsService:
         overrides: dict[str, Any] | None = None,
         log_fn: Callable[[str], None] = print,
     ) -> dict[str, Any]:
-        """tkvip 下单取号（默认商品 3283 / 规格 4765）-> 入库 -> 逐个登录建 profile。"""
+        """tkvip 下单取号（多组商品/规格按序切换）-> 入库 -> 逐个登录建 profile。"""
         config = self._config(overrides)
         client = TkvipClient(config.tkvip_base_url, config.tkvip_api_key)
-        acquired = client.acquire(
-            goods_id=config.tkvip_goods_id,
-            sub_id=config.tkvip_sub_id,
+        # 从上次成功组开始（内部键，不进设置页），整圈轮完；业务拒绝才切组，
+        # 传输不确定不切（见 TkvipClient.acquire_from_goods_list）。
+        start_index = 0
+        try:
+            import json as _json
+
+            from core.config_store import config_store
+
+            last = _json.loads(config_store.get("google_tkvip_last_goods", "") or "{}")
+            for idx, entry in enumerate(config.tkvip_goods_list):
+                if entry["goods_id"] == last.get("goods_id") and entry["sub_id"] == last.get("sub_id"):
+                    start_index = idx
+                    break
+        except Exception:
+            start_index = 0
+
+        def _remember(entry: dict[str, int]) -> None:
+            import json as _json
+
+            from core.config_store import config_store
+
+            config_store.set("google_tkvip_last_goods", _json.dumps(entry))
+
+        acquired = client.acquire_from_goods_list(
+            config.tkvip_goods_list,
             quantity=max(1, min(int(quantity or 1), 50)),
+            start_index=start_index,
             log_fn=log_fn,
+            on_success=_remember,
         )
         accounts = []
         for card in acquired["cards"]:
@@ -321,7 +345,13 @@ class GoogleAccountsService:
             if login_after:
                 account["login"] = self.login_account(int(account["id"]), overrides=overrides, log_fn=log_fn, auto_authorize=True)
             accounts.append(account)
-        return {"ok": True, "order_sn": acquired["order_sn"], "accounts": accounts}
+        return {
+            "ok": True,
+            "order_sn": acquired["order_sn"],
+            "goods_id": acquired.get("goods_id"),
+            "sub_id": acquired.get("sub_id"),
+            "accounts": accounts,
+        }
 
     def import_accounts(
         self,

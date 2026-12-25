@@ -586,3 +586,197 @@ def test_authorize_vercel_checkpoint_returns_challenge_required(tmp_path, monkey
     assert "vercel_checkpoint" in result["trace"]
     assert "Code 11" in result["message"]
     assert any("vercel_checkpoint" in line for line in logs)
+
+
+# --- 多组商品/规格自动切换 ---------------------------------------------------
+
+def test_parse_tkvip_goods_list_multi_and_dedupe():
+    from core.google_profile import parse_tkvip_goods_list
+
+    raw = '[{"goods_id": 3283, "sub_id": 4765}, {"goods_id": "4001", "sub_id": "88"}, {"goods_id": 3283, "sub_id": 4765}, {"goods_id": 0, "sub_id": 1}, {"goodsId": 5002, "subId": 99}]'
+    assert parse_tkvip_goods_list(raw) == [
+        {"goods_id": 3283, "sub_id": 4765},
+        {"goods_id": 4001, "sub_id": 88},
+        {"goods_id": 5002, "sub_id": 99},
+    ]
+    # list 对象 / 二元组形态
+    assert parse_tkvip_goods_list([[3283, 4765], {"goods_id": 1, "sub_id": 2}]) == [
+        {"goods_id": 3283, "sub_id": 4765},
+        {"goods_id": 1, "sub_id": 2},
+    ]
+
+
+def test_parse_tkvip_goods_list_legacy_fallback():
+    from core.google_profile import parse_tkvip_goods_list
+
+    # 未配置/无效 JSON/空数组 -> 旧单组作为第一组
+    for raw in ("", None, "not-json", "[]", '[{"goods_id": 0, "sub_id": 0}]'):
+        assert parse_tkvip_goods_list(raw, legacy_goods_id=111, legacy_sub_id=222) == [
+            {"goods_id": 111, "sub_id": 222}
+        ]
+    # 旧单组也无效 -> 默认 3283/4765
+    assert parse_tkvip_goods_list("", legacy_goods_id=0, legacy_sub_id=0) == [
+        {"goods_id": 3283, "sub_id": 4765}
+    ]
+
+
+def test_config_goods_list_priority_and_legacy_compat(monkeypatch):
+    import core.google_profile as gp
+
+    monkeypatch.setattr(gp, "_config_get", lambda key, default="": default)
+    # 多组优先，第一组同步旧字段
+    config = GoogleProfileConfig.from_store({
+        "google_tkvip_goods_list": '[{"goods_id": 4001, "sub_id": 88}, {"goods_id": 3283, "sub_id": 4765}]',
+        "google_tkvip_goods_id": "111",
+        "google_tkvip_sub_id": "222",
+    })
+    assert config.tkvip_goods_list == [
+        {"goods_id": 4001, "sub_id": 88},
+        {"goods_id": 3283, "sub_id": 4765},
+    ]
+    assert (config.tkvip_goods_id, config.tkvip_sub_id) == (4001, 88)
+    # 只有旧单组 -> 一组列表
+    legacy = GoogleProfileConfig.from_store({
+        "google_tkvip_goods_id": "111",
+        "google_tkvip_sub_id": "222",
+    })
+    assert legacy.tkvip_goods_list == [{"goods_id": 111, "sub_id": 222}]
+
+
+class _GoodsSession:
+    """按 goods_id 决定下单结果：reject 集合业务拒绝，boom 集合传输异常。"""
+
+    def __init__(self, reject=(), boom=()):
+        self.reject = set(reject)
+        self.boom = set(boom)
+        self.purchases = []
+        self.trust_env = True
+
+    def request(self, method, url, headers=None, timeout=None, json=None):
+        if url.endswith("/api/v2/purchase"):
+            self.purchases.append((json["goods_id"], json["sub_id"]))
+            if json["goods_id"] in self.boom:
+                import requests as _requests
+
+                raise _requests.ConnectionError("connection reset")
+            if json["goods_id"] in self.reject:
+                return _FakeResponse({"success": False, "message": "库存不足"})
+            return _FakeResponse({"success": True, "data": {"order_sn": "ORD9", "status": 4}})
+        return _FakeResponse({
+            "success": True,
+            "data": {"order_sn": "ORD9", "status": 4,
+                     "items": [{"cards": "u@gmail.com|pw"}]},
+        })
+
+
+def test_acquire_goods_list_switches_on_business_reject():
+    session = _GoodsSession(reject={3283})
+    client = TkvipClient("https://www.tkhao.vip", "k", session=session)
+    logs, remembered = [], []
+    result = client.acquire_from_goods_list(
+        [{"goods_id": 3283, "sub_id": 4765}, {"goods_id": 4001, "sub_id": 88}],
+        log_fn=logs.append, sleep_fn=lambda _: None,
+        on_success=remembered.append,
+    )
+    assert session.purchases == [(3283, 4765), (4001, 88)]
+    assert (result["goods_id"], result["sub_id"], result["goods_index"]) == (4001, 88, 1)
+    assert remembered == [{"goods_id": 4001, "sub_id": 88}]
+    assert any("切换下一组" in line and "库存不足" in line for line in logs)
+
+
+def test_acquire_goods_list_no_switch_on_transport_uncertain():
+    from core.google_profile import TkvipError
+
+    session = _GoodsSession(boom={3283})
+    client = TkvipClient("https://www.tkhao.vip", "k", session=session)
+    logs = []
+    with pytest.raises(TkvipError) as excinfo:
+        client.acquire_from_goods_list(
+            [{"goods_id": 3283, "sub_id": 4765}, {"goods_id": 4001, "sub_id": 88}],
+            log_fn=logs.append, sleep_fn=lambda _: None,
+        )
+    assert not isinstance(excinfo.value, TkvipRejected)
+    assert session.purchases == [(3283, 4765)]  # 没切第二组重复购买
+    assert any("不切换" in line for line in logs)
+
+
+def test_acquire_goods_list_no_switch_after_order_placed():
+    """已下单后查单被拒：转 TkvipError，不切组。"""
+    from core.google_profile import TkvipError
+
+    class PlacedThenRejected:
+        trust_env = True
+
+        def __init__(self):
+            self.purchases = []
+
+        def request(self, method, url, headers=None, timeout=None, json=None):
+            if url.endswith("/api/v2/purchase"):
+                self.purchases.append(json["goods_id"])
+                return _FakeResponse({"success": True, "data": {"order_sn": "ORD7", "status": 1}})
+            return _FakeResponse({"success": False, "message": "订单不存在"})
+
+    session = PlacedThenRejected()
+    client = TkvipClient("https://www.tkhao.vip", "k", session=session)
+    with pytest.raises(TkvipError) as excinfo:
+        client.acquire_from_goods_list(
+            [{"goods_id": 3283, "sub_id": 4765}, {"goods_id": 4001, "sub_id": 88}],
+            log_fn=lambda _: None, sleep_fn=lambda _: None,
+        )
+    assert not isinstance(excinfo.value, TkvipRejected)
+    assert session.purchases == [3283]
+
+
+def test_acquire_goods_list_all_rejected_aggregate_and_wrap_start():
+    session = _GoodsSession(reject={3283, 4001})
+    client = TkvipClient("https://www.tkhao.vip", "k", session=session)
+    with pytest.raises(TkvipRejected) as excinfo:
+        client.acquire_from_goods_list(
+            [{"goods_id": 3283, "sub_id": 4765}, {"goods_id": 4001, "sub_id": 88}],
+            start_index=1,  # 上次成功组优先，整圈轮完
+            log_fn=lambda _: None, sleep_fn=lambda _: None,
+        )
+    assert session.purchases == [(4001, 88), (3283, 4765)]
+    message = str(excinfo.value)
+    assert "全部 2 组" in message and "goods=3283" in message and "goods=4001" in message
+
+
+@pytest.mark.parametrize("raw,password,extra", [
+    ("a@gmail.com|pw123", "pw123", ""),
+    ("a@gmail.com|pw|with|pipes", "pw|with|pipes", ""),  # | 分隔密码不截断
+    ("a@gmail.com----pw123", "pw123", ""),
+    ("a@gmail.com----pw123----https://example.com/login", "pw123", "https://example.com/login"),
+    ("a@gmail.com---pw123---https://x.example", "pw123", "https://x.example"),
+    ("a@gmail.com--pw123", "pw123", ""),
+    ("a@gmail.com pw123", "pw123", ""),
+    ("a@gmail.com\tpw123", "pw123", ""),
+    ("a@gmail.com,pw123", "pw123", ""),
+    ("a@gmail.com;pw123", "pw123", ""),
+    ("a@gmail.com:pw123", "pw123", ""),
+    ("a@gmail.com：pw123", "pw123", ""),
+    ("a@gmail.com，pw123", "pw123", ""),
+    ("a@gmail.com；pw123", "pw123", ""),
+    ("a@gmail.com | pw123", "pw123", ""),
+    ("a@gmail.com ---- pw123 ---- https://x.example", "pw123", "https://x.example"),
+    ("账号：a@gmail.com 密码：pw123", "pw123", ""),
+    ("a@gmail.com 密码 pw123", "pw123", ""),
+    ("a@gmail.com-pw123", "pw123", ""),
+    ("a@gmail.com pw-123!@#", "pw-123!@#", ""),  # 空格分隔密码特殊字符保留
+    ("a@gmail.com pw123 https://example.com", "pw123", "https://example.com"),
+    ("zhanghaoxxx|mimayyy", "mimayyy", ""),  # 非邮箱账号兜底
+    ("user01----pw123----link", "pw123", "link"),
+])
+def test_parse_card_all_separators(raw, password, extra):
+    card = parse_google_card(raw)
+    assert card["password"] == password
+    assert card["extra"] == extra
+    assert card["email"].endswith(("gmail.com", "zhanghaoxxx", "user01"))
+
+
+def test_parse_cards_mixed_separators_shared():
+    # tkvip 取号与手动导入共用同一解析：混合分隔符多行
+    cards = parse_google_cards("a@gmail.com|pw1\nb@gmail.com----pw2----https://x.example\nc@gmail.com pw3")
+    assert [(c["email"], c["password"]) for c in cards] == [
+        ("a@gmail.com", "pw1"), ("b@gmail.com", "pw2"), ("c@gmail.com", "pw3"),
+    ]
+    assert parse_account_lines("a@gmail.com:pw1\nb@gmail.com,pw2")[1]["password"] == "pw2"

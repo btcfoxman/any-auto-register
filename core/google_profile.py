@@ -85,12 +85,68 @@ def utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _positive_id(value: Any) -> int | None:
+    try:
+        number = int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return None
+    return number if 1 <= number <= 10**9 else None
+
+
+def parse_tkvip_goods_list(
+    raw: Any,
+    *,
+    legacy_goods_id: int = DEFAULT_TKVIP_GOODS_ID,
+    legacy_sub_id: int = DEFAULT_TKVIP_SUB_ID,
+) -> list[dict[str, int]]:
+    """解析多组商品/规格配置 -> [{goods_id, sub_id}, ...]（保序去重）。
+
+    ``google_tkvip_goods_list`` 为 JSON 数组 ``[{goods_id, sub_id}]``
+    （也兼容 list 对象、[goods, sub] 二元组、goodsId/subId 别名）。
+    未配置/全部无效时回退旧单组 ``google_tkvip_goods_id/sub_id``
+    （旧值即第一组），再不行用默认 3283/4765，保证至少一组可用。
+    """
+    items: Any = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            items = []
+        else:
+            try:
+                items = json.loads(text)
+            except ValueError:
+                items = []
+    result: list[dict[str, int]] = []
+    seen: set[tuple[int, int]] = set()
+    if isinstance(items, list):
+        for item in items:
+            goods_id = sub_id = None
+            if isinstance(item, dict):
+                goods_id = _positive_id(item.get("goods_id", item.get("goodsId", item.get("goods"))))
+                sub_id = _positive_id(item.get("sub_id", item.get("subId", item.get("sub"))))
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                goods_id = _positive_id(item[0])
+                sub_id = _positive_id(item[1])
+            if goods_id and sub_id and (goods_id, sub_id) not in seen:
+                seen.add((goods_id, sub_id))
+                result.append({"goods_id": goods_id, "sub_id": sub_id})
+    if not result:
+        goods_id = _positive_id(legacy_goods_id) or DEFAULT_TKVIP_GOODS_ID
+        sub_id = _positive_id(legacy_sub_id) or DEFAULT_TKVIP_SUB_ID
+        result = [{"goods_id": goods_id, "sub_id": sub_id}]
+    return result
+
+
 @dataclass
 class GoogleProfileConfig:
     tkvip_base_url: str = DEFAULT_TKVIP_BASE_URL
     tkvip_api_key: str = ""
     tkvip_goods_id: int = DEFAULT_TKVIP_GOODS_ID
     tkvip_sub_id: int = DEFAULT_TKVIP_SUB_ID
+    # 多组商品/规格（按序尝试，业务拒绝自动切下一组）；第一组与上面两字段一致。
+    tkvip_goods_list: list[dict[str, int]] = field(
+        default_factory=lambda: [{"goods_id": DEFAULT_TKVIP_GOODS_ID, "sub_id": DEFAULT_TKVIP_SUB_ID}]
+    )
     profile_root: str = ""
     headless: bool = True
     proxy: str = ""
@@ -123,11 +179,21 @@ class GoogleProfileConfig:
             or _config_get("google_tkvip_api_key", "")
             or _config_get("tkhao_api_key", "")
         )
+        legacy_goods_id = _as_int(pick("google_tkvip_goods_id", str(DEFAULT_TKVIP_GOODS_ID)), DEFAULT_TKVIP_GOODS_ID, lo=1, hi=10**9)
+        legacy_sub_id = _as_int(pick("google_tkvip_sub_id", str(DEFAULT_TKVIP_SUB_ID)), DEFAULT_TKVIP_SUB_ID, lo=1, hi=10**9)
+        # 多组配置优先；overrides 可直接传 list，配置存储里是 JSON 字符串。
+        goods_list_raw = data.get("google_tkvip_goods_list")
+        if goods_list_raw in (None, ""):
+            goods_list_raw = _config_get("google_tkvip_goods_list", "")
+        goods_list = parse_tkvip_goods_list(
+            goods_list_raw, legacy_goods_id=legacy_goods_id, legacy_sub_id=legacy_sub_id
+        )
         return cls(
             tkvip_base_url=pick("google_tkvip_base_url", DEFAULT_TKVIP_BASE_URL).rstrip("/"),
             tkvip_api_key=api_key,
-            tkvip_goods_id=_as_int(pick("google_tkvip_goods_id", str(DEFAULT_TKVIP_GOODS_ID)), DEFAULT_TKVIP_GOODS_ID, lo=1, hi=10**9),
-            tkvip_sub_id=_as_int(pick("google_tkvip_sub_id", str(DEFAULT_TKVIP_SUB_ID)), DEFAULT_TKVIP_SUB_ID, lo=1, hi=10**9),
+            tkvip_goods_id=goods_list[0]["goods_id"],
+            tkvip_sub_id=goods_list[0]["sub_id"],
+            tkvip_goods_list=goods_list,
             profile_root=pick("google_profile_root", ""),
             headless=_as_bool(pick("google_browser_headless", "true"), True),
             proxy=pick("google_proxy_url", "") or pick("proxy_url", ""),
@@ -165,6 +231,8 @@ class TkvipRejected(TkvipError):
 
 _ACCOUNT_PREFIXES = ("账号:", "账号：", "邮箱:", "邮箱：")
 _PASSWORD_PREFIXES = ("密码:", "密码：")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_DASH_SEP_RE = re.compile(r"-{2,}")
 
 
 def _strip_prefix(text: str, prefixes: tuple[str, ...]) -> str:
@@ -175,32 +243,95 @@ def _strip_prefix(text: str, prefixes: tuple[str, ...]) -> str:
     return value
 
 
-def parse_google_card(text: str) -> dict[str, str]:
-    """解析一张交付卡密 -> {email, password, extra}。
+def _password_and_extra(rest: str) -> tuple[str, str]:
+    """邮箱之后的字符串 -> (password, extra)，按已知分隔符优先级切分。
 
-    商品 3283 / 规格 4765 的交付格式只有 ``账号|密码`` 两段（与 vid2api
-    旧商品的 ``账号----密码----链接`` 不同，没有多余字段）：只按第一个
-    ``|`` 切分，密码原样保留（密码本身含 ``|`` 也不截断）。
-    手动导入仍兼容旧 ``----`` 格式。
+    优先级：``----``/``---``/``--`` 系列 > ``|`` > 逗号/分号 > 冒号 >
+    空格/tab > 单 ``-``。``|`` 分隔时密码原样保留到行尾（密码本身含
+    ``|`` 不截断，3283/4765 严格两段格式）；其余分隔符下密码取到下一
+    个分隔符/空白为止，余下部分记 extra（如恢复链接）。
+    """
+    text = rest.strip()
+    # 邮箱后直接跟「密码:xxx / 密码 xxx」标签
+    text = _strip_prefix(text, _PASSWORD_PREFIXES)
+    if text.startswith("密码") and len(text) > 2 and text[2] in " \t":
+        text = text[2:].strip()
+    if not text:
+        return "", ""
+    # ---- 系列（可带两侧空格）
+    match = _DASH_SEP_RE.match(text)
+    if match:
+        parts = [part.strip() for part in _DASH_SEP_RE.split(text[match.end():]) if part.strip()]
+        if not parts:
+            return "", ""
+        return _strip_prefix(parts[0], _PASSWORD_PREFIXES), "|".join(parts[1:])
+    # | 管道线：密码原样到行尾，不截断含 | 的密码
+    if text.startswith("|"):
+        return _strip_prefix(text[1:].strip(), _PASSWORD_PREFIXES), ""
+    # 逗号 / 分号（含全角）
+    if text[0] in ",;，；":
+        parts = [part.strip() for part in re.split(r"[,;，；]", text[1:]) if part.strip()]
+        if not parts:
+            return "", ""
+        password = _strip_prefix(parts[0].split()[0], _PASSWORD_PREFIXES)
+        extra_parts = parts[0].split()[1:] + parts[1:]
+        return password, "|".join(extra_parts)
+    # 冒号（含全角）：密码取到空白为止（密码内冒号保留）
+    if text[0] in ":：":
+        remainder = _strip_prefix(text[1:].strip(), _PASSWORD_PREFIXES)
+        tokens = remainder.split()
+        if not tokens:
+            return "", ""
+        return tokens[0], "|".join(tokens[1:])
+    # 单 - 分隔（---- 系列已在上面优先处理）
+    if text.startswith("-"):
+        remainder = text[1:].strip()
+        parts = [part.strip() for part in _DASH_SEP_RE.split(remainder) if part.strip()]
+        if not parts:
+            return "", ""
+        tokens = parts[0].split()
+        return _strip_prefix(tokens[0], _PASSWORD_PREFIXES), "|".join(tokens[1:] + parts[1:])
+    # 空格 / tab 分隔：密码为第一个 token（特殊字符保留），余下 extra
+    tokens = text.split()
+    if not tokens:
+        return "", ""
+    return _strip_prefix(tokens[0], _PASSWORD_PREFIXES), "|".join(tokens[1:])
+
+
+def parse_google_card(text: str) -> dict[str, str]:
+    """解析一张卡密 -> {email, password, extra}（tkvip 取号与手动导入共用）。
+
+    兼容多种分隔符：``|``、``----``/``---``/``--``、空格、tab、逗号、
+    分号、冒号（含全角），如 ``账号|密码``、``账号----密码----链接``、
+    ``账号 密码``、``账号:密码``。以邮箱为锚点正则定位，其后第一个
+    分隔符序列后的 token 为密码；``|`` 分隔时密码原样保留不截断。
+    无邮箱形态的账号走同样的分隔符切分兜底。
     """
     raw = str(text or "").strip()
     if not raw:
         raise ValueError("卡密为空")
-    if "|" in raw:
-        account, _, password = raw.partition("|")
-        email = _strip_prefix(account.strip(), _ACCOUNT_PREFIXES)
-        password = _strip_prefix(password.strip(), _PASSWORD_PREFIXES)
-        extra = ""
-    elif "----" in raw:
-        parts = [part.strip() for part in raw.split("----") if part.strip()]
-        if len(parts) < 2:
-            raise ValueError("卡密字段不足，无法解析账号/密码")
-        email = _strip_prefix(parts[0], _ACCOUNT_PREFIXES)
-        password = _strip_prefix(parts[1], _PASSWORD_PREFIXES)
-        extra = "|".join(parts[2:])
+    match = _EMAIL_RE.search(raw)
+    if match:
+        email = match.group(0)
+        password, extra = _password_and_extra(raw[match.end():])
     else:
-        raise ValueError("卡密格式无法识别（应为 账号|密码）")
-    if not email or " " in email:
+        # 非邮箱账号兜底：按分隔符优先级切第一段为账号、余下同规则取密码
+        head = _strip_prefix(raw, _ACCOUNT_PREFIXES)
+        dash = _DASH_SEP_RE.search(head)
+        if dash:
+            email = head[:dash.start()].strip()
+            password, extra = _password_and_extra(head[dash.start():])
+        elif "|" in head:
+            email, _, tail = head.partition("|")
+            email = email.strip()
+            password, extra = _password_and_extra("|" + tail)
+        else:
+            parts = re.split(r"[,;，；:： \t]+", head, maxsplit=1)
+            if len(parts) < 2:
+                raise ValueError("卡密格式无法识别（应为 账号|密码）")
+            email = parts[0].strip()
+            password, extra = _password_and_extra(parts[1])
+    if not email or " " in email or "\t" in email:
         raise ValueError("卡密第一项不是账号")
     if not password:
         raise ValueError("卡密第二项不是密码")
@@ -295,20 +426,36 @@ class TkvipClient:
         log_fn: Callable[[str], None] = print,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> dict[str, Any]:
-        """下单并等交付，返回 {order_sn, cards:[{email,password,extra}], raw_status}。"""
+        """下单并等交付，返回 {order_sn, cards:[{email,password,extra}], raw_status}。
+
+        只有 purchase 阶段的供应商明确拒绝抛 ``TkvipRejected``（没下单、
+        没扣费，可安全切下一组商品）；一旦拿到 order_sn，后续任何失败
+        （查单被拒/超时/卡密异常）都转 ``TkvipError``——订单已存在，
+        绝不能切组重复购买。
+        """
         placed = self.purchase(goods_id, sub_id, quantity)
         order_sn = str(placed["order_sn"])
         log_fn(f"tkvip 已下单 order_sn={order_sn} goods={goods_id} sub={sub_id} qty={quantity}，等待交付…")
         deadline = time.time() + max(10, int(poll_timeout_seconds))
         last_status: Any = placed.get("status")
         while True:
-            data = self.order(order_sn)
+            try:
+                data = self.order(order_sn)
+            except TkvipRejected as exc:
+                raise TkvipError(
+                    f"tkvip 订单 {order_sn} 已下单，查单被拒（{exc}）；不要重复下单，稍后按订单号同步"
+                ) from exc
             last_status = data.get("status")
             items = data.get("items") or []
             cards: list[dict[str, str]] = []
             for item in items:
                 if isinstance(item, dict) and item.get("cards"):
-                    cards.extend(parse_google_cards(item["cards"]))
+                    try:
+                        cards.extend(parse_google_cards(item["cards"]))
+                    except ValueError as exc:
+                        raise TkvipError(
+                            f"tkvip 订单 {order_sn} 已交付但卡密解析失败（{exc}）；不要重复下单"
+                        ) from exc
             if cards:
                 log_fn(f"tkvip 订单 {order_sn} 已交付 {len(cards)} 个账号")
                 return {"order_sn": order_sn, "cards": cards, "status": last_status}
@@ -320,6 +467,77 @@ class TkvipClient:
                     "订单号已保留，可稍后按订单号同步，不要重复下单"
                 )
             sleep_fn(max(0.5, float(poll_interval_seconds)))
+
+    def acquire_from_goods_list(
+        self,
+        goods_list: list[dict[str, int]],
+        *,
+        quantity: int = 1,
+        start_index: int = 0,
+        poll_timeout_seconds: int = 300,
+        poll_interval_seconds: float = 3.0,
+        log_fn: Callable[[str], None] = print,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        on_success: Callable[[dict[str, int]], None] | None = None,
+    ) -> dict[str, Any]:
+        """按序逐组取号：业务拒绝（无库存/下架/规格无效等）切下一组。
+
+        从 ``start_index``（上次成功组）开始、整圈轮完所有组，减少无效
+        尝试。传输不确定/已下单后失败（``TkvipError`` 非拒绝类）立即
+        上抛，绝不切组重复购买。全部被拒时抛聚合 ``TkvipRejected``，
+        列出每组原因。成功结果带 goods_id/sub_id/goods_index。
+        """
+        entries = parse_tkvip_goods_list(goods_list)
+        total = len(entries)
+        start = int(start_index or 0) % total
+        if total > 1:
+            first = entries[start]
+            log_fn(
+                f"tkvip 共 {total} 组商品/规格，从第 {start + 1} 组"
+                f"（goods={first['goods_id']} sub={first['sub_id']}"
+                f"{'，上次成功组' if start else ''}）开始尝试，业务拒绝自动切下一组"
+            )
+        failures: list[str] = []
+        for offset in range(total):
+            index = (start + offset) % total
+            entry = entries[index]
+            try:
+                result = self.acquire(
+                    goods_id=entry["goods_id"],
+                    sub_id=entry["sub_id"],
+                    quantity=quantity,
+                    poll_timeout_seconds=poll_timeout_seconds,
+                    poll_interval_seconds=poll_interval_seconds,
+                    log_fn=log_fn,
+                    sleep_fn=sleep_fn,
+                )
+            except TkvipRejected as exc:
+                # purchase 阶段明确拒绝：没下单没扣费，可安全切下一组。
+                failures.append(f"第{index + 1}组 goods={entry['goods_id']} sub={entry['sub_id']}: {exc}")
+                if offset + 1 < total:
+                    nxt = entries[(index + 1) % total]
+                    log_fn(
+                        f"tkvip 第 {index + 1} 组不可用（{exc}），切换下一组 "
+                        f"goods={nxt['goods_id']} sub={nxt['sub_id']}"
+                    )
+                continue
+            except TkvipError as exc:
+                log_fn(
+                    f"tkvip 第 {index + 1} 组结果不确定（{exc}），"
+                    "可能已下单/扣款，不切换其他组重复购买"
+                )
+                raise
+            result = {**result, "goods_id": entry["goods_id"], "sub_id": entry["sub_id"], "goods_index": index}
+            log_fn(f"tkvip 取号成功组：第 {index + 1} 组 goods={entry['goods_id']} sub={entry['sub_id']}（下次从该组开始）")
+            if on_success is not None:
+                try:
+                    on_success(entry)
+                except Exception:
+                    pass
+            return result
+        raise TkvipRejected(
+            f"tkvip 全部 {total} 组商品/规格均不可用：" + "；".join(failures)
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getConfig, getConfigOptions, getPlatforms, invalidateConfigCache, invalidateConfigOptionsCache, invalidatePlatformsCache } from '@/lib/app-data'
 import type { ChoiceOption, ConfigOptionsResponse, ProviderDriver, ProviderField as ProviderFieldDef, ProviderOption, ProviderSetting } from '@/lib/config-options'
 import { getCaptchaStrategyLabel } from '@/lib/config-options'
@@ -332,12 +332,11 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
     id: 'google', label: 'Google 授权邮箱', icon: Mail,
     sections: [{
       section: 'tkvip 取号',
-      desc: '从 tkhao.vip 按商品/规格下单获取已授权 Gmail 账号（卡密 账号|密码（仅两段）），入库后自动在专属 profile 登录 Google。',
+      desc: '从 tkhao.vip 按商品/规格下单获取已授权 Gmail 账号（卡密 账号|密码（仅两段）），入库后自动在专属 profile 登录 Google。可配多组商品ID+规格ID：某组无库存/下架等不可用时自动切换下一组（从上次成功组开始）；传输不确定不切换，避免重复购买。',
       items: [
         { key: 'google_tkvip_base_url', label: '接口地址', placeholder: 'https://www.tkhao.vip' },
         { key: 'google_tkvip_api_key', label: 'API Key', secret: true },
-        { key: 'google_tkvip_goods_id', label: '商品 ID', placeholder: '3283' },
-        { key: 'google_tkvip_sub_id', label: '规格 ID', placeholder: '4765' },
+        { key: 'google_tkvip_goods_list', label: '商品/规格组', type: 'tkvip_goods_list' },
       ],
     }, {
       section: 'Profile 登录与保活',
@@ -435,7 +434,110 @@ const TABS: { id: string; label: string; icon: any; sections?: any[] }[] = [
   },
 ]
 
+type GoodsRow = { goods_id: string; sub_id: string }
+
+function parseGoodsRows(form: any): GoodsRow[] {
+  try {
+    const parsed = JSON.parse(form?.google_tkvip_goods_list || '[]')
+    if (Array.isArray(parsed)) {
+      const rows = parsed
+        .filter((item: any) => item && (item.goods_id ?? item.goodsId) != null && (item.sub_id ?? item.subId) != null)
+        .map((item: any) => ({
+          goods_id: String(item.goods_id ?? item.goodsId ?? ''),
+          sub_id: String(item.sub_id ?? item.subId ?? ''),
+        }))
+      if (rows.length > 0) return rows
+    }
+  } catch { /* 未配置多组时回退旧单组 */ }
+  return [{
+    goods_id: String(form?.google_tkvip_goods_id || '3283'),
+    sub_id: String(form?.google_tkvip_sub_id || '4765'),
+  }]
+}
+
+function GoodsListField({ field, form, setForm }: any) {
+  const [rows, setRows] = useState<GoodsRow[]>(() => parseGoodsRows(form))
+  // 自己写回 form 的序列化值，避免编辑中（清空输入框）被 effect 重新解析覆盖。
+  const writtenRef = useRef<string>('')
+  useEffect(() => {
+    const raw = form?.google_tkvip_goods_list || ''
+    if (raw !== writtenRef.current) {
+      writtenRef.current = raw
+      setRows(parseGoodsRows(form))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form?.google_tkvip_goods_list, form?.google_tkvip_goods_id, form?.google_tkvip_sub_id])
+
+  const update = (next: GoodsRow[]) => {
+    setRows(next)
+    const serialized = JSON.stringify(next.map(row => ({
+      goods_id: Number(row.goods_id) || 0,
+      sub_id: Number(row.sub_id) || 0,
+    })))
+    writtenRef.current = serialized
+    setForm((f: any) => ({
+      ...f,
+      google_tkvip_goods_list: serialized,
+      // 旧单组字段同步第一组，兼容旧逻辑/回滚。
+      google_tkvip_goods_id: next[0]?.goods_id || '',
+      google_tkvip_sub_id: next[0]?.sub_id || '',
+    }))
+  }
+  const patchRow = (index: number, key: keyof GoodsRow, value: string) => {
+    update(rows.map((row, i) => (i === index ? { ...row, [key]: value.replace(/[^\d]/g, '') } : row)))
+  }
+
+  return (
+    <div className="grid grid-cols-3 gap-4 items-start py-3 border-b border-white/5 last:border-0">
+      <label className="text-sm text-[var(--text-secondary)] font-medium pt-2">{field.label}</label>
+      <div className="col-span-2 space-y-2">
+        {rows.map((row, index) => (
+          <div key={index} className="flex items-center gap-2">
+            <span className="text-xs text-[var(--text-muted)] w-10 shrink-0">第{index + 1}组</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={row.goods_id}
+              onChange={e => patchRow(index, 'goods_id', e.target.value)}
+              placeholder="商品 ID，如 3283"
+              className="control-surface"
+            />
+            <input
+              type="text"
+              inputMode="numeric"
+              value={row.sub_id}
+              onChange={e => patchRow(index, 'sub_id', e.target.value)}
+              placeholder="规格 ID，如 4765"
+              className="control-surface"
+            />
+            <button
+              type="button"
+              disabled={rows.length <= 1}
+              onClick={() => update(rows.filter((_, i) => i !== index))}
+              title="删除该组"
+              className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          onClick={() => update([...rows, { goods_id: '', sub_id: '' }])}
+          className="inline-flex items-center gap-1 text-xs text-[var(--accent)] hover:opacity-80"
+        >
+          <Plus className="h-3.5 w-3.5" /> 添加一组
+        </button>
+        <p className="text-xs text-[var(--text-muted)]">按顺序尝试；某组不可用（无库存/下架/规格无效）自动切下一组，下次从上次成功组开始。</p>
+      </div>
+    </div>
+  )
+}
+
 function Field({ field, form, setForm, showSecret, setShowSecret, selectOptions }: any) {
+  if (field.type === 'tkvip_goods_list') {
+    return <GoodsListField field={field} form={form} setForm={setForm} />
+  }
   const { key, label, placeholder, secret, disabled, fixedValue } = field
   const value = fixedValue ?? form[key] ?? ''
   const options = (field.options && field.options.length > 0)
@@ -964,6 +1066,7 @@ export default function Settings({ embedded, defaultTab }: { embedded?: boolean;
   const [providerError, setProviderError] = useState<Record<ProviderType, string>>({ mailbox: '', captcha: '', sms: '' })
   const [showSecret, setShowSecret] = useState<Record<string, boolean>>({})
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
   const [saved, setSaved] = useState(false)
   const [providerSaving, setProviderSaving] = useState<Record<string, boolean>>({})
   const [providerSaved, setProviderSaved] = useState<Record<string, boolean>>({})
@@ -1021,6 +1124,21 @@ export default function Settings({ embedded, defaultTab }: { embedded?: boolean;
   }, [defaultTab])
 
   const save = async () => {
+    const goodsRaw = form.google_tkvip_goods_list
+    if (goodsRaw) {
+      let valid = false
+      try {
+        const parsed = JSON.parse(goodsRaw)
+        valid = Array.isArray(parsed) && parsed.length > 0 && parsed.every((item: any) =>
+          Number.isInteger(item?.goods_id) && item.goods_id > 0 &&
+          Number.isInteger(item?.sub_id) && item.sub_id > 0)
+      } catch { valid = false }
+      if (!valid) {
+        setSaveError('商品/规格组配置无效：至少一组，且每组商品 ID 与规格 ID 都必须是非空数字。')
+        return
+      }
+    }
+    setSaveError('')
     setSaving(true)
     try {
       await apiFetch('/config', { method: 'PUT', body: JSON.stringify({ data: form }) })
@@ -1442,6 +1560,9 @@ export default function Settings({ embedded, defaultTab }: { embedded?: boolean;
                   ))}
                 </div>
               ))}
+              {!currentProviderTab && saveError && (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">{saveError}</div>
+              )}
               {!currentProviderTab && (
                 <Button onClick={save} disabled={saving} className="w-full">
                   <Save className="h-4 w-4 mr-2" />
