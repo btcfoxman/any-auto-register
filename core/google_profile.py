@@ -244,18 +244,23 @@ def _strip_prefix(text: str, prefixes: tuple[str, ...]) -> str:
 
 
 def _password_and_extra(rest: str) -> tuple[str, str]:
-    """邮箱之后的字符串 -> (password, extra)，按已知分隔符优先级切分。
+    """邮箱之后的字符串 -> (password, extra)，只认四类分隔符。
 
-    优先级：``----``/``---``/``--`` 系列 > ``|`` > 逗号/分号 > 冒号 >
-    空格/tab > 单 ``-``。``|`` 分隔时密码原样保留到行尾（密码本身含
-    ``|`` 不截断，3283/4765 严格两段格式）；其余分隔符下密码取到下一
-    个分隔符/空白为止，余下部分记 extra（如恢复链接）。
+    支持 ``|``、``----``/``---``/``--`` 系列、分号 ``;；``、冒号
+    ``:：``（分隔符两侧空格可有可无）。``|`` 分隔时密码原样保留到
+    行尾（密码本身含 ``|`` 不截断，3283/4765 严格两段格式）；
+    ``----`` 系列下余下部分记 extra（如恢复链接）；分号/冒号下密码
+    取到下一分号/空白为止，余下记 extra。其他形态（空格、逗号、
+    单 ``-`` 等）不识别，返回空密码由上层报错。
     """
     text = rest.strip()
-    # 邮箱后直接跟「密码:xxx / 密码 xxx」标签
-    text = _strip_prefix(text, _PASSWORD_PREFIXES)
-    if text.startswith("密码") and len(text) > 2 and text[2] in " \t":
-        text = text[2:].strip()
+    # 邮箱后直接跟「密码:xxx」标签：标签后即密码
+    for prefix in _PASSWORD_PREFIXES:
+        if text.startswith(prefix):
+            tokens = text[len(prefix):].strip().split()
+            if not tokens:
+                return "", ""
+            return tokens[0], "|".join(tokens[1:])
     if not text:
         return "", ""
     # ---- 系列（可带两侧空格）
@@ -268,9 +273,9 @@ def _password_and_extra(rest: str) -> tuple[str, str]:
     # | 管道线：密码原样到行尾，不截断含 | 的密码
     if text.startswith("|"):
         return _strip_prefix(text[1:].strip(), _PASSWORD_PREFIXES), ""
-    # 逗号 / 分号（含全角）
-    if text[0] in ",;，；":
-        parts = [part.strip() for part in re.split(r"[,;，；]", text[1:]) if part.strip()]
+    # 分号（含全角）
+    if text[0] in ";；":
+        parts = [part.strip() for part in re.split(r"[;；]", text[1:]) if part.strip()]
         if not parts:
             return "", ""
         password = _strip_prefix(parts[0].split()[0], _PASSWORD_PREFIXES)
@@ -283,27 +288,15 @@ def _password_and_extra(rest: str) -> tuple[str, str]:
         if not tokens:
             return "", ""
         return tokens[0], "|".join(tokens[1:])
-    # 单 - 分隔（---- 系列已在上面优先处理）
-    if text.startswith("-"):
-        remainder = text[1:].strip()
-        parts = [part.strip() for part in _DASH_SEP_RE.split(remainder) if part.strip()]
-        if not parts:
-            return "", ""
-        tokens = parts[0].split()
-        return _strip_prefix(tokens[0], _PASSWORD_PREFIXES), "|".join(tokens[1:] + parts[1:])
-    # 空格 / tab 分隔：密码为第一个 token（特殊字符保留），余下 extra
-    tokens = text.split()
-    if not tokens:
-        return "", ""
-    return _strip_prefix(tokens[0], _PASSWORD_PREFIXES), "|".join(tokens[1:])
+    return "", ""
 
 
 def parse_google_card(text: str) -> dict[str, str]:
     """解析一张卡密 -> {email, password, extra}（tkvip 取号与手动导入共用）。
 
-    兼容多种分隔符：``|``、``----``/``---``/``--``、空格、tab、逗号、
-    分号、冒号（含全角），如 ``账号|密码``、``账号----密码----链接``、
-    ``账号 密码``、``账号:密码``。以邮箱为锚点正则定位，其后第一个
+    只兼容四类分隔符：``|``、``----``/``---``/``--`` 系列、分号
+    ``;；``、冒号 ``:：``，如 ``账号|密码``、``账号----密码----链接``、
+    ``账号;密码``、``账号:密码``。以邮箱为锚点正则定位，其后第一个
     分隔符序列后的 token 为密码；``|`` 分隔时密码原样保留不截断。
     无邮箱形态的账号走同样的分隔符切分兜底。
     """
@@ -326,11 +319,11 @@ def parse_google_card(text: str) -> dict[str, str]:
             email = email.strip()
             password, extra = _password_and_extra("|" + tail)
         else:
-            parts = re.split(r"[,;，；:： \t]+", head, maxsplit=1)
-            if len(parts) < 2:
+            sep = re.search(r"[;；:：]", head)
+            if not sep:
                 raise ValueError("卡密格式无法识别（应为 账号|密码）")
-            email = parts[0].strip()
-            password, extra = _password_and_extra(parts[1])
+            email = head[:sep.start()].strip()
+            password, extra = _password_and_extra(head[sep.start():])
     if not email or " " in email or "\t" in email:
         raise ValueError("卡密第一项不是账号")
     if not password:
@@ -352,6 +345,29 @@ def parse_google_cards(cards: Any) -> list[dict[str, str]]:
 def parse_account_lines(text: str) -> list[dict[str, str]]:
     """手动导入文本（account.txt 同款，每行 邮箱|密码）。"""
     return [parse_google_card(line) for line in str(text or "").splitlines() if line.strip()]
+
+
+_TKVIP_RATE_LIMIT_RE = re.compile(
+    r"过于频繁|太频繁|请求频繁|rate[\s_-]?limit|too many requests", re.IGNORECASE
+)
+_TKVIP_RATE_LIMIT_SECONDS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*秒")
+TKVIP_RATE_LIMIT_MAX_RETRIES = 3
+
+
+def tkvip_rate_limit_wait(message: str) -> float | None:
+    """供应商限流拒绝 -> 建议等待秒数；非限流返回 None。
+
+    「购买请求过于频繁，请 1 秒后再试」类不是商品不可用：按提示秒数
+    加 0.5~1.0s 随机抖动等待（提示 1 秒即等 1.5~2s），无提示秒数
+    默认等 1.5~2s；上限 31s 防异常提示把任务挂太久。
+    """
+    text = str(message or "")
+    if not _TKVIP_RATE_LIMIT_RE.search(text):
+        return None
+    match = _TKVIP_RATE_LIMIT_SECONDS_RE.search(text)
+    if match:
+        return min(float(match.group(1)), 30.0) + random.uniform(0.5, 1.0)
+    return random.uniform(1.5, 2.0)
 
 
 class TkvipClient:
@@ -483,9 +499,13 @@ class TkvipClient:
         """按序逐组取号：业务拒绝（无库存/下架/规格无效等）切下一组。
 
         从 ``start_index``（上次成功组）开始、整圈轮完所有组，减少无效
-        尝试。传输不确定/已下单后失败（``TkvipError`` 非拒绝类）立即
-        上抛，绝不切组重复购买。全部被拒时抛聚合 ``TkvipRejected``，
-        列出每组原因。成功结果带 goods_id/sub_id/goods_index。
+        尝试。限流拒绝（「购买请求过于频繁，请 N 秒后再试」）不是商品
+        不可用：同组按提示等待后重试，最多重试
+        ``TKVIP_RATE_LIMIT_MAX_RETRIES`` 次仍限流才切下一组；组间切换
+        也等 1~2s，避免连打触发限流。传输不确定/已下单后失败
+        （``TkvipError`` 非拒绝类）立即上抛，绝不切组重复购买。全部
+        被拒时抛聚合 ``TkvipRejected``，列出每组原因。成功结果带
+        goods_id/sub_id/goods_index。
         """
         entries = parse_tkvip_goods_list(goods_list)
         total = len(entries)
@@ -501,32 +521,48 @@ class TkvipClient:
         for offset in range(total):
             index = (start + offset) % total
             entry = entries[index]
-            try:
-                result = self.acquire(
-                    goods_id=entry["goods_id"],
-                    sub_id=entry["sub_id"],
-                    quantity=quantity,
-                    poll_timeout_seconds=poll_timeout_seconds,
-                    poll_interval_seconds=poll_interval_seconds,
-                    log_fn=log_fn,
-                    sleep_fn=sleep_fn,
-                )
-            except TkvipRejected as exc:
-                # purchase 阶段明确拒绝：没下单没扣费，可安全切下一组。
-                failures.append(f"第{index + 1}组 goods={entry['goods_id']} sub={entry['sub_id']}: {exc}")
-                if offset + 1 < total:
-                    nxt = entries[(index + 1) % total]
-                    log_fn(
-                        f"tkvip 第 {index + 1} 组不可用（{exc}），切换下一组 "
-                        f"goods={nxt['goods_id']} sub={nxt['sub_id']}"
+            result = None
+            rate_limit_retries = 0
+            while result is None:
+                try:
+                    result = self.acquire(
+                        goods_id=entry["goods_id"],
+                        sub_id=entry["sub_id"],
+                        quantity=quantity,
+                        poll_timeout_seconds=poll_timeout_seconds,
+                        poll_interval_seconds=poll_interval_seconds,
+                        log_fn=log_fn,
+                        sleep_fn=sleep_fn,
                     )
+                except TkvipRejected as exc:
+                    # purchase 阶段明确拒绝：没下单没扣费，可安全重试/切组。
+                    wait = tkvip_rate_limit_wait(str(exc))
+                    if wait is not None and rate_limit_retries < TKVIP_RATE_LIMIT_MAX_RETRIES:
+                        rate_limit_retries += 1
+                        log_fn(
+                            f"tkvip 第 {index + 1} 组限流（{exc}），等待 {wait:.1f}s 后"
+                            f"同组重试（第 {rate_limit_retries}/{TKVIP_RATE_LIMIT_MAX_RETRIES} 次）"
+                        )
+                        sleep_fn(wait)
+                        continue
+                    failures.append(f"第{index + 1}组 goods={entry['goods_id']} sub={entry['sub_id']}: {exc}")
+                    if offset + 1 < total:
+                        nxt = entries[(index + 1) % total]
+                        switch_wait = random.uniform(1.0, 2.0)
+                        log_fn(
+                            f"tkvip 第 {index + 1} 组不可用（{exc}），等待 {switch_wait:.1f}s 后"
+                            f"切换下一组 goods={nxt['goods_id']} sub={nxt['sub_id']}"
+                        )
+                        sleep_fn(switch_wait)
+                    break
+                except TkvipError as exc:
+                    log_fn(
+                        f"tkvip 第 {index + 1} 组结果不确定（{exc}），"
+                        "可能已下单/扣款，不切换其他组重复购买"
+                    )
+                    raise
+            if result is None:
                 continue
-            except TkvipError as exc:
-                log_fn(
-                    f"tkvip 第 {index + 1} 组结果不确定（{exc}），"
-                    "可能已下单/扣款，不切换其他组重复购买"
-                )
-                raise
             result = {**result, "goods_id": entry["goods_id"], "sub_id": entry["sub_id"], "goods_index": index}
             log_fn(f"tkvip 取号成功组：第 {index + 1} 组 goods={entry['goods_id']} sub={entry['sub_id']}（下次从该组开始）")
             if on_success is not None:

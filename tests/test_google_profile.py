@@ -741,6 +741,92 @@ def test_acquire_goods_list_all_rejected_aggregate_and_wrap_start():
     assert "全部 2 组" in message and "goods=3283" in message and "goods=4001" in message
 
 
+class _RateLimitSession:
+    """goods_id -> 限流拒绝次数（之后成功）；reject 集合恒业务拒绝。"""
+
+    def __init__(self, rate_limited=None, reject=()):
+        self.rate_limited = dict(rate_limited or {})
+        self.reject = set(reject)
+        self.purchases = []
+        self.trust_env = True
+
+    def request(self, method, url, headers=None, timeout=None, json=None):
+        if url.endswith("/api/v2/purchase"):
+            goods_id = json["goods_id"]
+            self.purchases.append((goods_id, json["sub_id"]))
+            if goods_id in self.reject:
+                return _FakeResponse({"success": False, "message": "商品不存在或已下架"})
+            if self.rate_limited.get(goods_id, 0) > 0:
+                self.rate_limited[goods_id] -= 1
+                return _FakeResponse({
+                    "success": False,
+                    "message": "购买请求过于频繁，请 1 秒后再试",
+                })
+            return _FakeResponse({"success": True, "data": {"order_sn": "ORD9", "status": 4}})
+        return _FakeResponse({
+            "success": True,
+            "data": {"order_sn": "ORD9", "status": 4,
+                     "items": [{"cards": "u@gmail.com|pw"}]},
+        })
+
+
+def test_tkvip_rate_limit_wait_parsing():
+    from core.google_profile import tkvip_rate_limit_wait
+
+    assert 1.5 <= tkvip_rate_limit_wait("tkvip 接口拒绝：购买请求过于频繁，请 1 秒后再试") <= 2.0
+    assert 5.5 <= tkvip_rate_limit_wait("请求过于频繁，请 5 秒后再试") <= 6.0
+    assert 1.5 <= tkvip_rate_limit_wait("购买请求过于频繁") <= 2.0
+    assert tkvip_rate_limit_wait("商品不存在或已下架") is None
+    assert tkvip_rate_limit_wait("库存不足") is None
+
+
+def test_acquire_goods_list_rate_limit_retries_same_group():
+    # 第 1 组限流 2 次后成功：同组等待重试，不切组
+    session = _RateLimitSession(rate_limited={3283: 2})
+    client = TkvipClient("https://www.tkhao.vip", "k", session=session)
+    logs, sleeps = [], []
+    result = client.acquire_from_goods_list(
+        [{"goods_id": 3283, "sub_id": 4765}, {"goods_id": 4001, "sub_id": 88}],
+        log_fn=logs.append, sleep_fn=sleeps.append,
+    )
+    assert session.purchases == [(3283, 4765)] * 3
+    assert result["goods_id"] == 3283
+    assert len(sleeps) == 2 and all(1.5 <= s <= 2.0 for s in sleeps)
+    assert sum("同组重试" in line for line in logs) == 2
+
+
+def test_acquire_goods_list_rate_limit_exhausted_switches_with_delay():
+    # 第 1 组一直限流：重试 3 次后切第 2 组，组间再等 1~2s
+    session = _RateLimitSession(rate_limited={3283: 99})
+    client = TkvipClient("https://www.tkhao.vip", "k", session=session)
+    logs, sleeps = [], []
+    result = client.acquire_from_goods_list(
+        [{"goods_id": 3283, "sub_id": 4765}, {"goods_id": 4001, "sub_id": 88}],
+        log_fn=logs.append, sleep_fn=sleeps.append,
+    )
+    assert session.purchases == [(3283, 4765)] * 4 + [(4001, 88)]
+    assert result["goods_id"] == 4001
+    # 3 次同组限流等待（1.5~2s）+ 1 次组间切换等待（1~2s）
+    assert len(sleeps) == 4
+    assert all(1.5 <= s <= 2.0 for s in sleeps[:3])
+    assert 1.0 <= sleeps[3] <= 2.0
+    assert any("切换下一组" in line for line in logs)
+
+
+def test_acquire_goods_list_business_reject_switches_after_delay():
+    # 商品下架不重试同组，组间等 1~2s 后切下一组（连打防限流）
+    session = _RateLimitSession(reject={3283})
+    client = TkvipClient("https://www.tkhao.vip", "k", session=session)
+    sleeps = []
+    result = client.acquire_from_goods_list(
+        [{"goods_id": 3283, "sub_id": 4765}, {"goods_id": 4001, "sub_id": 88}],
+        log_fn=lambda _: None, sleep_fn=sleeps.append,
+    )
+    assert session.purchases == [(3283, 4765), (4001, 88)]
+    assert result["goods_id"] == 4001
+    assert len(sleeps) == 1 and 1.0 <= sleeps[0] <= 2.0
+
+
 @pytest.mark.parametrize("raw,password,extra", [
     ("a@gmail.com|pw123", "pw123", ""),
     ("a@gmail.com|pw|with|pipes", "pw|with|pipes", ""),  # | 分隔密码不截断
@@ -748,35 +834,41 @@ def test_acquire_goods_list_all_rejected_aggregate_and_wrap_start():
     ("a@gmail.com----pw123----https://example.com/login", "pw123", "https://example.com/login"),
     ("a@gmail.com---pw123---https://x.example", "pw123", "https://x.example"),
     ("a@gmail.com--pw123", "pw123", ""),
-    ("a@gmail.com pw123", "pw123", ""),
-    ("a@gmail.com\tpw123", "pw123", ""),
-    ("a@gmail.com,pw123", "pw123", ""),
     ("a@gmail.com;pw123", "pw123", ""),
+    ("a@gmail.com；pw123", "pw123", ""),
     ("a@gmail.com:pw123", "pw123", ""),
     ("a@gmail.com：pw123", "pw123", ""),
-    ("a@gmail.com，pw123", "pw123", ""),
-    ("a@gmail.com；pw123", "pw123", ""),
     ("a@gmail.com | pw123", "pw123", ""),
     ("a@gmail.com ---- pw123 ---- https://x.example", "pw123", "https://x.example"),
     ("账号：a@gmail.com 密码：pw123", "pw123", ""),
-    ("a@gmail.com 密码 pw123", "pw123", ""),
-    ("a@gmail.com-pw123", "pw123", ""),
-    ("a@gmail.com pw-123!@#", "pw-123!@#", ""),  # 空格分隔密码特殊字符保留
-    ("a@gmail.com pw123 https://example.com", "pw123", "https://example.com"),
     ("zhanghaoxxx|mimayyy", "mimayyy", ""),  # 非邮箱账号兜底
     ("user01----pw123----link", "pw123", "link"),
+    ("user01;pw123", "pw123", ""),
+    ("user01:pw123", "pw123", ""),
 ])
-def test_parse_card_all_separators(raw, password, extra):
+def test_parse_card_supported_separators(raw, password, extra):
     card = parse_google_card(raw)
     assert card["password"] == password
     assert card["extra"] == extra
     assert card["email"].endswith(("gmail.com", "zhanghaoxxx", "user01"))
 
 
+@pytest.mark.parametrize("raw", [
+    "a@gmail.com pw123",   # 空格不支持
+    "a@gmail.com\tpw123",  # tab 不支持
+    "a@gmail.com,pw123",   # 逗号不支持
+    "a@gmail.com，pw123",  # 全角逗号不支持
+    "a@gmail.com-pw123",   # 单 - 不支持
+])
+def test_parse_card_unsupported_separators_rejected(raw):
+    with pytest.raises(ValueError):
+        parse_google_card(raw)
+
+
 def test_parse_cards_mixed_separators_shared():
     # tkvip 取号与手动导入共用同一解析：混合分隔符多行
-    cards = parse_google_cards("a@gmail.com|pw1\nb@gmail.com----pw2----https://x.example\nc@gmail.com pw3")
+    cards = parse_google_cards("a@gmail.com|pw1\nb@gmail.com----pw2----https://x.example\nc@gmail.com;pw3")
     assert [(c["email"], c["password"]) for c in cards] == [
         ("a@gmail.com", "pw1"), ("b@gmail.com", "pw2"), ("c@gmail.com", "pw3"),
     ]
-    assert parse_account_lines("a@gmail.com:pw1\nb@gmail.com,pw2")[1]["password"] == "pw2"
+    assert parse_account_lines("a@gmail.com:pw1\nb@gmail.com；pw2")[1]["password"] == "pw2"

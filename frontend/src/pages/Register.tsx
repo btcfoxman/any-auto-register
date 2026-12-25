@@ -17,7 +17,7 @@ const DEFAULT_FORM: Record<string, any> = {
   password: '',
   count: 1,
   concurrency: 1,
-  proxy: '',
+  proxy: 'socks5://xray:20001',
   use_proxy_pool: false,
   executor_type: '',
   captcha_solver: 'auto',
@@ -422,7 +422,7 @@ export default function Register() {
               <div className="grid gap-4 md:grid-cols-3">
                 <Input label="批量数量" k="count" type="number" />
                 <Input label="并发数" k="concurrency" type="number" />
-                <Input label="代理 (可选)" k="proxy" placeholder="http://user:pass@host:port" />
+                <Input label="代理 (可选)" k="proxy" placeholder="socks5://xray:20001" />
               </div>
               <Checkbox
                 label="使用代理池"
