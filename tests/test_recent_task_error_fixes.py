@@ -88,7 +88,7 @@ def test_clear_stale_profile_lock_from_previous_container(tmp_path):
     os.symlink("ad8fe71df1fc-1802", tmp_path / "SingletonLock")
     (tmp_path / "SingletonCookie").write_text("x")
     assert clear_stale_profile_lock(tmp_path, hostname="newcontainer") is True
-    assert not (tmp_path / "SingletonLock").exists()
+    assert not (tmp_path / "SingletonLock").is_symlink()
     assert not (tmp_path / "SingletonCookie").exists()
 
 
@@ -102,12 +102,12 @@ def test_clear_stale_profile_lock_keeps_live_local_lock(tmp_path):
     assert clear_stale_profile_lock(
         tmp_path, hostname="thishost", pid_alive=lambda pid: True
     ) is False
-    assert (tmp_path / "SingletonLock").exists()
+    assert (tmp_path / "SingletonLock").is_symlink()
     # 本机 pid 已退出：清除
     assert clear_stale_profile_lock(
         tmp_path, hostname="thishost", pid_alive=lambda pid: False
     ) is True
-    assert not (tmp_path / "SingletonLock").exists()
+    assert not (tmp_path / "SingletonLock").is_symlink()
 
 
 def _bare_freebeat_client():
