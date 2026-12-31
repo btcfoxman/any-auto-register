@@ -455,17 +455,77 @@ class GoogleAccountsService:
     ) -> dict[str, Any]:
         model = self._get_model(account_id)
         config = self._config_for_account(model, overrides, log_fn=log_fn)
-        result = keepalive_google(model.email, model.password or "", config, log_fn=log_fn)
+        try:
+            result = keepalive_google(model.email, model.password or "", config, log_fn=log_fn)
+        except Exception as exc:
+            # 失败也必须记录尝试时间/连续失败次数：否则 due 扫描每 5 分钟
+            # 都判定该账号到期，CDP 起不来时无限刷屏重试（pre35 账号
+            # 8972 在 96 小时内失败 1019 次）。记录后按退避间隔再试。
+            overview: dict[str, Any] = {}
+            try:
+                overview = dict(self.accounts.get_account(account_id).get("overview") or {})
+            except Exception:
+                overview = {}
+            try:
+                failures = int(overview.get("google_keepalive_failures") or 0) + 1
+            except (TypeError, ValueError):
+                failures = 1
+            self._save_overview(account_id, {
+                "google_last_keepalive_attempt_at": utcnow_iso(),
+                "google_last_checked_at": utcnow_iso(),
+                "google_last_message": f"保活失败: {exc}",
+                "google_keepalive_failures": failures,
+                "valid": False,
+            })
+            raise
         self._report_proxy(config, bool(result["ok"]))
         self._save_overview(account_id, {
             "google_state": result["state"],
             "google_profile_dir": result["profile_dir"],
             "google_last_keepalive_at": result["last_keepalive_at"],
+            "google_last_keepalive_attempt_at": utcnow_iso(),
+            "google_keepalive_failures": 0 if result["ok"] else 1,
             "google_last_checked_at": utcnow_iso(),
             "google_last_message": result["message"],
             "valid": bool(result["ok"]),
         })
         return result
+
+    @staticmethod
+    def _keepalive_due(overview: dict[str, Any], now, interval_seconds: int) -> bool:
+        """保活到期判定（纯函数）：成功间隔到期才跑；失败后按尝试时间
+        退避，连续失败 >=3 次退避 24 小时，避免坏 profile 每轮扫描刷屏。"""
+        from datetime import datetime
+
+        def _parse(value: Any):
+            text = str(value or "").strip()
+            if not text:
+                return None
+            try:
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                from datetime import timezone
+
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+
+        try:
+            failures = int(overview.get("google_keepalive_failures") or 0)
+        except (TypeError, ValueError):
+            failures = 0
+        last_attempt = _parse(overview.get("google_last_keepalive_attempt_at"))
+        if failures > 0 and last_attempt is not None:
+            backoff = 24 * 3600 if failures >= 3 else max(3600, int(interval_seconds or 0))
+            return (now - last_attempt).total_seconds() >= backoff
+        last = _parse(overview.get("google_last_keepalive_at"))
+        if last is None:
+            # 从未成功保活且无失败记录（或时间不可解析）：到期
+            return last_attempt is None or (
+                (now - last_attempt).total_seconds() >= max(3600, int(interval_seconds or 0))
+            )
+        return (now - last).total_seconds() >= int(interval_seconds or 0)
 
     def due_keepalive_account_ids(self, config: GoogleProfileConfig | None = None) -> list[int]:
         """后台保活扫描：profile 已存在且距上次保活超过间隔（或从未保活）的账号。"""
@@ -480,16 +540,7 @@ class GoogleAccountsService:
                 continue
             if not account.get("profile_exists"):
                 continue
-            last = str(overview.get("google_last_keepalive_at") or "")
-            if not last:
-                due.append(int(account["id"]))
-                continue
-            try:
-                last_dt = datetime.fromisoformat(last.replace("Z", "+00:00"))
-            except ValueError:
-                due.append(int(account["id"]))
-                continue
-            if (now - last_dt).total_seconds() >= config.keepalive_interval_seconds:
+            if self._keepalive_due(overview, now, config.keepalive_interval_seconds):
                 due.append(int(account["id"]))
         return due
 

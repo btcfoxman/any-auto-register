@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Iterator
 import os
 
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
 
@@ -20,8 +21,25 @@ def _default_database_url() -> str:
 DATABASE_URL = os.getenv("PORTAL_DATABASE_URL", _default_database_url())
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {},
+    connect_args=(
+        {"check_same_thread": False, "timeout": 30}
+        if DATABASE_URL.startswith("sqlite")
+        else {}
+    ),
 )
+
+if engine.dialect.name == "sqlite":
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
 
 
 def init_portal_db() -> None:

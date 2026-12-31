@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import UniqueConstraint, inspect
+from sqlalchemy import UniqueConstraint, event, inspect
 from sqlmodel import Field, SQLModel, Session, create_engine, select
 
 
@@ -19,7 +19,37 @@ def _default_database_url() -> str:
 
 
 DATABASE_URL = os.getenv("ACCOUNT_MANAGER_DATABASE_URL", _default_database_url())
-engine = create_engine(DATABASE_URL)
+
+
+def _sqlite_connect_args(url: str) -> dict:
+    """SQLite 多线程（FastAPI + scheduler + task_runtime + 保活 worker）共用
+    同一个库文件：连接必须允许跨线程，且写锁等待要足够长，否则并发写
+    直接抛 ``database is locked``（2026-12-30 pre35 实测任务接口 500）。"""
+    if str(url or "").startswith("sqlite"):
+        return {"check_same_thread": False, "timeout": 30}
+    return {}
+
+
+def _configure_sqlite_engine(eng) -> None:
+    """每个新连接启用 WAL + busy_timeout：WAL 下读写不互斥，写写冲突
+    先等待 30 秒再报错，而不是立即失败。"""
+    if eng.dialect.name != "sqlite":
+        return
+
+    @event.listens_for(eng, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+
+engine = create_engine(DATABASE_URL, connect_args=_sqlite_connect_args(DATABASE_URL))
+_configure_sqlite_engine(engine)
 
 
 class AccountModel(SQLModel, table=True):

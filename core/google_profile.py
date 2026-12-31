@@ -1549,6 +1549,23 @@ def _click_cf_widget(page, log_fn, frame: dict | None = None) -> bool:
     return False
 
 
+def _turnstile_token_present(page) -> bool:
+    """页面隐藏字段里是否已有 Turnstile/reCAPTCHA 响应 token。"""
+    try:
+        value = page.evaluate(
+            """() => {
+              for (const name of ['cf-turnstile-response', 'g-recaptcha-response']) {
+                const el = document.querySelector(`[name="${name}"]`);
+                if (el && String(el.value || '').length > 20) return true;
+              }
+              return false;
+            }"""
+        )
+        return bool(value)
+    except Exception:
+        return False
+
+
 def _click_turnstile_checkbox(page, log_fn) -> bool:
     """识别验证帧并模拟人工点击（内嵌小组件场景用）。"""
     snap = _challenge_snapshot(page)
@@ -2658,7 +2675,15 @@ def authorize_site(
                 promo_dismissals += 1
                 trace.append("promo_popup_dismiss")
                 log_fn(f"{preset.name} 出现促销弹窗，关闭之（第 {promo_dismissals} 次）")
-                _dismiss_promo_popup(page, log_fn)
+                if not _dismiss_promo_popup(page, log_fn):
+                    # 找不到关闭 X 时促销文案多半是页面横幅/价格区而非弹窗，
+                    # 继续循环关闭只会烧掉授权轮次：直接转入站点会话判定。
+                    promo_dismissals = 5
+                    trace.append("promo_popup_no_close")
+                    log_fn(
+                        f"{preset.name} 促销文案无关闭入口，按页面内容处理，"
+                        f"文本: {text[:200]!r}"
+                    )
                 last_progress = time.time()
                 continue
 
@@ -2716,7 +2741,16 @@ def authorize_site(
                     turnstile_clicks += 1
                     trace.append("turnstile_click")
                     last_progress = time.time()
-                    _safe_wait(page, 3000)
+                    # 点击后轮询等待验证 token 写入/页面跳转，而不是固定
+                    # 等 3 秒就重走 Sign in 把已通过的验证状态冲掉。
+                    for _ in range(5):
+                        _safe_wait(page, 2000)
+                        if _turnstile_token_present(page):
+                            trace.append("turnstile_solved")
+                            log_fn(f"{preset.name} Turnstile 验证已通过（token 已写入）")
+                            break
+                        if (page.url or "") != current_url:
+                            break
                     continue
                 # 注册引导：选个人选项后点 Continue，直到功能页。已有会话
                 # 直接落 /app/onboarding（未走 Google 跳转）同样要处理。
@@ -2752,6 +2786,26 @@ def authorize_site(
                 # 先持续处理内嵌 CF，跳转功能页后才算成功；久滞回调页
                 # 按 challenge_required 返回，触发自动换代理重试。
                 if is_auth_callback_url(current_url):
+                    # 回调页若已写入站点 token/Firebase 会话，授权实际已
+                    # 完成：直接收尾，不要再等验证/跳转到 90 秒判失败
+                    # （2026-12-31 pre35 多个任务卡在 SSO 回调页超时）。
+                    if session_established:
+                        _write_profile_meta(browser.profile_dir, {
+                            "email": email,
+                            f"site_{preset.name}_state": "authorized",
+                            f"site_{preset.name}_authorized_at": utcnow_iso(),
+                        })
+                        trace.append("auth_callback_session")
+                        log_fn(f"{preset.name} 回调页已确立会话，授权登录成功")
+                        return {
+                            "ok": True, "state": "authorized", "site": preset.name,
+                            "email": email,
+                            "message": f"{preset.name} 已通过 Google 授权登录",
+                            "token": token, "firebase": firebase,
+                            "cookies": cookies,
+                            "cookie_header": browser.cookie_header(preset.cookie_domains),
+                            "final_url": current_url, "trace": trace,
+                        }
                     if not callback_since:
                         callback_since = time.time()
                         trace.append("auth_callback")
@@ -2860,7 +2914,16 @@ def authorize_site(
                         log_fn(f"{preset.name} 已点登录入口: {clicked}")
                         continue
                 if not clicked_google:
-                    clicked = _click_button_text(page, preset.google_texts) or _click_exact_text(page, preset.google_texts)
+                    clicked = (
+                        _click_button_text(page, preset.google_texts)
+                        or _click_exact_text(page, preset.google_texts)
+                        # 登录弹窗里的 Google 入口可能是 div/a 而非 button，
+                        # 精确文本也可能带图标空白：用短文本包含再兜底一次
+                        # （排除裸 "Google"，避免误点页脚外链）。
+                        or _click_text(page, tuple(
+                            t for t in preset.google_texts if t.lower() != "google"
+                        ))
+                    )
                     if clicked:
                         clicked_google = True
                         google_clicked_at = time.time()

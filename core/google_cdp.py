@@ -897,15 +897,41 @@ def launch_cdp_browser(
     env = dict(os.environ)
     if display:
         env["DISPLAY"] = display
+    # Chromium stderr 落到 profile 目录：CDP 起不来时（profile 锁、显示
+    # 不可用、沙箱问题等）能直接看到原因，而不是只有一个超时报错。
+    stderr_path = profile / "chromium-stderr.log"
+    try:
+        if stderr_path.exists() and stderr_path.stat().st_size > 1024 * 1024:
+            stderr_path.unlink()
+    except OSError:
+        pass
+    try:
+        stderr_file = open(stderr_path, "ab")
+    except OSError:
+        stderr_file = None
     process = subprocess.Popen(
-        args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        args, env=env, stdout=subprocess.DEVNULL,
+        stderr=stderr_file if stderr_file is not None else subprocess.DEVNULL,
     )
+    if stderr_file is not None:
+        stderr_file.close()
+
+    def _stderr_tail() -> str:
+        try:
+            lines = stderr_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return ""
+        tail = [line.strip() for line in lines[-5:] if line.strip()]
+        return ("；Chromium stderr: " + " | ".join(tail)[:500]) if tail else ""
+
     try:
         deadline = time.monotonic() + 30
         ws_url = ""
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                raise CdpError(f"Chromium 启动后立即退出（exit={process.returncode}）")
+                raise CdpError(
+                    f"Chromium 启动后立即退出（exit={process.returncode}）{_stderr_tail()}"
+                )
             try:
                 lines = port_file.read_text(encoding="utf-8").strip().splitlines()
             except OSError:
@@ -915,7 +941,9 @@ def launch_cdp_browser(
                 break
             time.sleep(0.2)
         if not ws_url:
-            raise CdpError("Chromium CDP 端口未就绪（DevToolsActivePort 超时）")
+            raise CdpError(
+                f"Chromium CDP 端口未就绪（DevToolsActivePort 超时）{_stderr_tail()}"
+            )
         conn = CdpConnection(ws_url)
         browser = CdpBrowser(process, conn, parse_proxy(proxy))
         if headless and not display:

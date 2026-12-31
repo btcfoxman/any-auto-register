@@ -341,6 +341,24 @@ def _validate_api_payload(payload: dict[str, Any], *, label: str) -> dict[str, A
     raise RuntimeError(f"Freebeat {label} rejected: code={code} msg={msg or snippet}")
 
 
+def is_terminal_freebeat_error(message: Any) -> bool:
+    """重试也不会自愈的 Freebeat 错误（纯函数）：会话已被踢/失效（401、
+    logged in an another device）或服务端验证拒绝（Verification failed）。
+    这类错误继续同 token 重试只会刷屏并放大请求量，应立即上抛，
+    由上层标记账号需重新登录/授权。"""
+    lowered = str(message or "").lower()
+    return any(marker in lowered for marker in (
+        "http 401",
+        "logged in an another device",
+        "logged in on another device",
+        "you have been logged out",
+        "verification failed",
+        "invalid token",
+        "token expired",
+        "unauthorized",
+    ))
+
+
 def _is_send_code_already_sent(payload: dict[str, Any]) -> bool:
     code = payload.get("code")
     msg = str(payload.get("msg") or payload.get("message") or "").strip().lower()
@@ -1060,7 +1078,7 @@ class FreebeatClient:
                         "message": message,
                     }
                 last_error = message
-                if attempt >= attempts:
+                if attempt >= attempts or is_terminal_freebeat_error(message):
                     raise
                 self.log(f"Freebeat questionnaire submit failed, retrying ({attempt}/{attempts}): {message}")
                 time.sleep(max(0.0, float(retry_delay_seconds or 0)))
@@ -1108,7 +1126,7 @@ class FreebeatClient:
                 break
             except Exception as exc:
                 last_error = str(exc)
-                if attempt >= attempts:
+                if attempt >= attempts or is_terminal_freebeat_error(last_error):
                     raise
                 self.log(f"Freebeat sign-in submit failed, retrying ({attempt}/{attempts}): {last_error}")
                 time.sleep(max(0.0, float(retry_delay_seconds or 0)))
@@ -1190,7 +1208,7 @@ class FreebeatClient:
                     )
             except Exception as exc:
                 last_error = exc
-                if attempt >= total_attempts:
+                if attempt >= total_attempts or is_terminal_freebeat_error(exc):
                     break
                 self.log(f"Freebeat credits refresh failed, retrying ({attempt}/{total_attempts}): {exc}")
             if attempt < total_attempts and wait_seconds:
