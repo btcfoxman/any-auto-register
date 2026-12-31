@@ -110,6 +110,27 @@ def test_clear_stale_profile_lock_keeps_live_local_lock(tmp_path):
     assert not (tmp_path / "SingletonLock").is_symlink()
 
 
+def test_promo_close_candidate_excludes_offscreen_footer_icon():
+    from core.google_profile import pick_promo_close_candidate
+
+    # pre35 实测：页脚图标 y=11966 被当关闭 X 连点 5 次
+    footer = {"label": "", "x": 886, "y": 11966, "w": 32, "h": 32}
+    assert pick_promo_close_candidate([footer]) is None
+    assert pick_promo_close_candidate([footer], viewport=(1280, 800)) is None
+    real = {"label": "", "x": 1100, "y": 90, "w": 32, "h": 32}
+    assert pick_promo_close_candidate([footer, real], viewport=(1280, 800)) is real
+
+
+def test_callback_error_text_detection():
+    from core.google_profile import is_callback_error_text
+
+    assert is_callback_error_text(
+        "Please refresh and try again\nUnable to complete the request. "
+        "Please try again later.\nSign in with Google"
+    )
+    assert not is_callback_error_text("Welcome back, loading your workspace")
+
+
 def _bare_freebeat_client():
     from platforms.freebeat.core import FreebeatClient
 

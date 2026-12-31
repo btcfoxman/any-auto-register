@@ -1566,6 +1566,28 @@ def _turnstile_token_present(page) -> bool:
         return False
 
 
+def _google_signin_button_present(page) -> bool:
+    """登录弹窗里 Google 按钮是否已出现（Turnstile 通过后才渲染时用）。"""
+    try:
+        return bool(page.evaluate(
+            """() => {
+              const texts = ['continue with google', 'sign in with google',
+                             '使用 google', '通过 google'];
+              for (const el of document.querySelectorAll(
+                  'button,[role="button"],a')) {
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                const label = (el.innerText || el.getAttribute('aria-label') || '')
+                  .trim().toLowerCase();
+                if (texts.some(t => label.includes(t))) return true;
+              }
+              return false;
+            }"""
+        ))
+    except Exception:
+        return False
+
+
 def _click_turnstile_checkbox(page, log_fn) -> bool:
     """识别验证帧并模拟人工点击（内嵌小组件场景用）。"""
     snap = _challenge_snapshot(page)
@@ -1922,9 +1944,25 @@ def is_promo_offer_text(text: str) -> bool:
     return any(marker in lowered for marker in _PROMO_OFFER_MARKERS)
 
 
-def pick_promo_close_candidate(candidates: list[dict]) -> dict | None:
+def is_callback_error_text(text: str) -> bool:
+    """SSO 回调页报错文案（纯函数）：Freebeat /callback 实测
+    "Please refresh and try again / Unable to complete the request.
+    Please try again later." + [Sign in with Google] 按钮，后端已拒绝
+    本次 code 换 token，干等不会自愈，必须点按钮重试授权。"""
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in (
+        "unable to complete the request",
+        "please refresh and try again",
+    ))
+
+
+def pick_promo_close_candidate(
+    candidates: list[dict], viewport: tuple[float, float] | None = None
+) -> dict | None:
     """从可见按钮候选里挑弹窗关闭 X（纯函数）：aria-label Close/Dismiss、
-    ×/✕ 文本，或无文本小图标按钮；排除 Claim/购买类，优先右上。"""
+    ×/✕ 文本，或无文本小图标按钮；排除 Claim/购买类，优先右上。
+    视口外候选一律排除：Freebeat 首页页脚图标 y=11966 曾被当关闭 X
+    连点 5 次（2026-12-31 pre35 实测），弹窗根本没关还烧授权轮次。"""
     best = None
     best_score = None
     for cand in candidates or []:
@@ -1938,6 +1976,10 @@ def pick_promo_close_candidate(candidates: list[dict]) -> dict | None:
         except (TypeError, ValueError):
             continue
         if w <= 0 or h <= 0 or w > 80 or h > 80:
+            continue
+        if x < 0 or y < 0 or y > 3000:
+            continue
+        if viewport is not None and (x > viewport[0] or y > viewport[1]):
             continue
         is_close_label = (
             lowered in {"×", "✕", "x", "close", "dismiss", "关闭"}
@@ -1964,6 +2006,8 @@ def _dismiss_promo_popup(page, log_fn) -> bool:
                   'button,[role="button"],a,[aria-label]')) {
                 const r = el.getBoundingClientRect();
                 if (r.width <= 0 || r.height <= 0 || r.width > 80 || r.height > 80) continue;
+                if (r.bottom <= 0 || r.top >= window.innerHeight
+                    || r.right <= 0 || r.left >= window.innerWidth) continue;
                 const label = ((el.getAttribute('aria-label') || el.innerText || '')
                   .trim().replace(/\\s+/g, ' '));
                 if (label.length > 40) continue;
@@ -2456,6 +2500,7 @@ def authorize_site(
         onboarding_rounds = 0
         turnstile_clicks = 0
         callback_since = 0.0
+        callback_error_retries = 0
         onboarding_stall = 0
         returned_from_checkout = False
         promo_dismissals = 0
@@ -2749,6 +2794,10 @@ def authorize_site(
                             trace.append("turnstile_solved")
                             log_fn(f"{preset.name} Turnstile 验证已通过（token 已写入）")
                             break
+                        if _google_signin_button_present(page):
+                            trace.append("turnstile_google_ready")
+                            log_fn(f"{preset.name} Turnstile 后 Google 按钮已出现")
+                            break
                         if (page.url or "") != current_url:
                             break
                     continue
@@ -2806,6 +2855,29 @@ def authorize_site(
                             "cookie_header": browser.cookie_header(preset.cookie_domains),
                             "final_url": current_url, "trace": trace,
                         }
+                    # 回调页明确报错（Unable to complete the request +
+                    # Sign in with Google 按钮）：后端已拒绝换 token，
+                    # 干等 90 秒只会超时，点按钮重新走授权（最多 2 次），
+                    # 并给重试留足时间预算。
+                    if is_callback_error_text(text) and callback_error_retries < 2:
+                        clicked = (
+                            _click_button_text(page, ("Sign in with Google", "Continue with Google"))
+                            or _click_text(page, ("Sign in with Google", "Continue with Google"))
+                        )
+                        if clicked:
+                            callback_error_retries += 1
+                            callback_since = 0.0
+                            clicked_google = True
+                            google_clicked_at = time.time()
+                            deadline = max(deadline, time.time() + 150)
+                            trace.append("callback_error_retry")
+                            log_fn(
+                                f"{preset.name} 回调页报错（Unable to complete the request），"
+                                f"已点 {clicked} 重试授权（第 {callback_error_retries} 次）"
+                            )
+                            last_progress = time.time()
+                            _safe_wait(page, 2500)
+                            continue
                     if not callback_since:
                         callback_since = time.time()
                         trace.append("auth_callback")
