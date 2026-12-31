@@ -2867,8 +2867,16 @@ def authorize_site(
                         if clicked:
                             callback_error_retries += 1
                             callback_since = 0.0
-                            clicked_google = True
-                            google_clicked_at = time.time()
+                            # 点完落回站点登录弹窗（Continue with Google），
+                            # 必须重置状态让主循环再点 Google 入口；否则
+                            # clicked_google/went_through_google 残留会让
+                            # 弹窗干等到超时（2026-12-31 新 IP 实测）。
+                            clicked_google = False
+                            went_through_google = False
+                            clicked_signin = True
+                            signin_clicked_at = time.time()
+                            turnstile_clicks = 0
+                            token_wait_since = 0.0
                             deadline = max(deadline, time.time() + 150)
                             trace.append("callback_error_retry")
                             log_fn(
