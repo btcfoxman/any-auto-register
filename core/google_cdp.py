@@ -868,6 +868,60 @@ class CdpBrowser:
         self._conn.close()
 
 
+def clear_stale_profile_lock(
+    profile_dir: str | Path,
+    *,
+    hostname: str | None = None,
+    pid_alive=None,
+) -> bool:
+    """清除失效的 Chromium SingletonLock。
+
+    profile 持久化在数据卷、容器每次部署重建 hostname 都会变，旧容器
+    留下的 SingletonLock（symlink 指向 ``<旧hostname>-<pid>``）会让新
+    Chromium 判定 profile 被占用而拒绝启动 CDP（pre35 2026-12-31
+    保活账号 8972 实测：profile appears to be in use by another
+    Chromium process on another computer）。锁属于其他 hostname，或
+    本机 pid 已不存在时，删除 SingletonLock/Cookie/Socket；本机 pid
+    仍存活时不碰，交给上层报 profile 正被占用。
+    """
+    import socket
+
+    profile = Path(profile_dir)
+    lock = profile / "SingletonLock"
+    try:
+        target = os.readlink(lock)
+    except OSError:
+        return False
+    lock_host, sep, lock_pid = str(target).rpartition("-")
+    if not sep or not lock_pid.isdigit():
+        return False
+    current_host = hostname if hostname is not None else socket.gethostname()
+    if lock_host == current_host:
+        alive = pid_alive
+        if alive is None:
+            def alive(pid: int) -> bool:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return False
+                except PermissionError:
+                    return True
+                except OSError:
+                    return False
+                return True
+
+        if alive(int(lock_pid)):
+            return False
+    removed = False
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        try:
+            (profile / name).unlink()
+            removed = True
+        except OSError:
+            pass
+    return removed
+
+
 def launch_cdp_browser(
     profile_dir: str | Path,
     *,
@@ -884,6 +938,8 @@ def launch_cdp_browser(
         raise CdpError("未找到 Chromium 二进制（系统 chromium / google-chrome），无法启动 Google 浏览器")
     profile = Path(profile_dir)
     profile.mkdir(parents=True, exist_ok=True)
+    # 容器重建后旧 SingletonLock 会让 Chromium 拒绝启动，先清失效锁
+    clear_stale_profile_lock(profile)
     # 旧 DevToolsActivePort 残留会误导连接，先清掉等新进程重写
     port_file = profile / "DevToolsActivePort"
     try:

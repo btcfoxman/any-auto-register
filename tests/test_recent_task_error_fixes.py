@@ -79,6 +79,37 @@ def test_terminal_freebeat_error_classification():
     assert not is_terminal_freebeat_error("connection timed out")
 
 
+def test_clear_stale_profile_lock_from_previous_container(tmp_path):
+    import os
+
+    from core.google_cdp import clear_stale_profile_lock
+
+    # 上一个容器留下的锁：hostname 不同 -> 清除
+    os.symlink("ad8fe71df1fc-1802", tmp_path / "SingletonLock")
+    (tmp_path / "SingletonCookie").write_text("x")
+    assert clear_stale_profile_lock(tmp_path, hostname="newcontainer") is True
+    assert not (tmp_path / "SingletonLock").exists()
+    assert not (tmp_path / "SingletonCookie").exists()
+
+
+def test_clear_stale_profile_lock_keeps_live_local_lock(tmp_path):
+    import os
+
+    from core.google_cdp import clear_stale_profile_lock
+
+    os.symlink("thishost-1234", tmp_path / "SingletonLock")
+    # 本机 pid 仍存活：不碰，profile 确实被占用
+    assert clear_stale_profile_lock(
+        tmp_path, hostname="thishost", pid_alive=lambda pid: True
+    ) is False
+    assert (tmp_path / "SingletonLock").exists()
+    # 本机 pid 已退出：清除
+    assert clear_stale_profile_lock(
+        tmp_path, hostname="thishost", pid_alive=lambda pid: False
+    ) is True
+    assert not (tmp_path / "SingletonLock").exists()
+
+
 def _bare_freebeat_client():
     from platforms.freebeat.core import FreebeatClient
 
