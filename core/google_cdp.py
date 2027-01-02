@@ -850,6 +850,37 @@ class CdpBrowser:
                     cookies = []
         return [dict(c) for c in cookies]
 
+    def clear_cookies(self, domain_substrings: tuple[str, ...] = ()) -> int:
+        """删除指定域 cookie（含 httpOnly），返回删除数。
+
+        JS document.cookie 清不掉 httpOnly 的 authToken；已存 token 401
+        时必须经 CDP 真删，否则重新授权仍复用同一失效 cookie。
+        """
+        deleted = 0
+        for cookie in self.cookies():
+            domain = str(cookie.get("domain") or "")
+            if domain_substrings and not any(p in domain for p in domain_substrings):
+                continue
+            params = {
+                "name": str(cookie.get("name") or ""),
+                "domain": domain,
+                "path": str(cookie.get("path") or "/"),
+            }
+            for method in ("Storage.deleteCookies", "Network.deleteCookies"):
+                try:
+                    if method.startswith("Storage"):
+                        self._conn.call(method, params, timeout=10)
+                    else:
+                        pages = self.pages
+                        if not pages:
+                            break
+                        pages[0]._call(method, params, timeout=10)
+                    deleted += 1
+                    break
+                except Exception:
+                    continue
+        return deleted
+
     def close(self) -> None:
         # 先 Browser.close 让 Chromium flush cookie/profile 再退出（vid2api 同款）
         try:

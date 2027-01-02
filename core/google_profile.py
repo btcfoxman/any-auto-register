@@ -758,6 +758,14 @@ class GoogleProfileBrowser:
             result.append(dict(cookie))
         return result
 
+    def clear_site_cookies(self, domain_substrings: tuple[str, ...] = ()) -> int:
+        if not self.context or not hasattr(self.context, "clear_cookies"):
+            return 0
+        try:
+            return int(self.context.clear_cookies(domain_substrings) or 0)
+        except Exception:
+            return 0
+
     def cookie_header(self, domain_substrings: tuple[str, ...] = ()) -> str:
         pairs = {}
         for cookie in self.cookies(domain_substrings):
@@ -2803,7 +2811,6 @@ def authorize_site(
                 if (
                     preset.name == "freebeat" and token
                     and token != stored_token_checked
-                    and not is_auth_callback_url(current_url)
                 ):
                     stored_token_checked = token
                     status = _freebeat_stored_token_status(page, token)
@@ -2829,6 +2836,8 @@ def authorize_site(
                             "清站点存储后重新执行授权登录"
                         )
                         _clear_site_web_storage(page)
+                        cleared = browser.clear_site_cookies(preset.cookie_domains)
+                        log_fn(f"{preset.name} 已清除站点 cookie {cleared} 个（含 httpOnly authToken）")
                         clicked_signin = False
                         clicked_google = False
                         signin_attempts = 0
