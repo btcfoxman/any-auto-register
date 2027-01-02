@@ -178,3 +178,31 @@ def test_credits_refresh_does_not_retry_logged_out_session():
             "token", attempts=3, interval_seconds=0
         )
     assert calls["n"] == 1
+
+
+def test_freebeat_stored_token_status_and_clear_storage():
+    from core.google_profile import (
+        _clear_site_web_storage,
+        _freebeat_stored_token_status,
+    )
+
+    class FakePage:
+        def __init__(self, status):
+            self.status = status
+            self.scripts = []
+
+        def evaluate(self, script, arg=None):
+            self.scripts.append(script)
+            return self.status
+
+    assert _freebeat_stored_token_status(FakePage(401), "tok") == 401
+    assert _freebeat_stored_token_status(FakePage(200), "tok") == 200
+
+    class BoomPage:
+        def evaluate(self, script, arg=None):
+            raise RuntimeError("cdp closed")
+
+    assert _freebeat_stored_token_status(BoomPage(), "tok") == 0
+    page = FakePage(0)
+    _clear_site_web_storage(page)
+    assert "localStorage.clear" in page.scripts[0]

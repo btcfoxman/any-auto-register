@@ -1803,6 +1803,50 @@ def _token_from_web_storage(page, names: tuple[str, ...]) -> str:
         return ""
 
 
+def _freebeat_stored_token_status(page, token: str) -> int:
+    """用页面内 fetch 验证已存 Freebeat token 是否仍有效，返回 HTTP 状态码。
+
+    profile 里残留的 authToken 可能已被踢（findCredits 401 logged out on
+    another device），只看 token 存在就报授权成功会把失效 token 同步下游。
+    网络异常返回 0（未知），不据此判定失效。
+    """
+    try:
+        status = page.evaluate(
+            """async (token) => {
+              try {
+                const r = await fetch('/api/proxy/v1/user/credits/findCredits', {
+                  headers: {Authorization: token},
+                  credentials: 'include',
+                });
+                return r.status;
+              } catch (e) { return 0; }
+            }""",
+            token,
+        )
+        return int(status or 0)
+    except Exception:
+        return 0
+
+
+def _clear_site_web_storage(page) -> None:
+    """清站点 local/session storage 与 JS 可见 cookie，迫使重新走登录。"""
+    try:
+        page.evaluate(
+            """() => {
+              try { window.localStorage.clear(); } catch (e) {}
+              try { window.sessionStorage.clear(); } catch (e) {}
+              for (const part of document.cookie.split(';')) {
+                const name = part.split('=')[0].trim();
+                if (name) {
+                  document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+                }
+              }
+            }"""
+        )
+    except Exception:
+        pass
+
+
 def parse_firebase_auth_entry(key: str, raw: str) -> dict[str, Any]:
     """解析 localStorage 的 firebase:authUser:<apiKey>:[DEFAULT] 条目。
 
@@ -2503,6 +2547,9 @@ def authorize_site(
         callback_error_retries = 0
         onboarding_stall = 0
         returned_from_checkout = False
+        stored_token_checked = ""
+        stale_session = False
+        stale_relogin_attempts = 0
         promo_dismissals = 0
         chooser_attempts = 0
         last_chooser_attempt = 0.0
@@ -2749,6 +2796,53 @@ def authorize_site(
                 if firebase.get("access_token"):
                     token = str(firebase["access_token"])
                 session_established = bool(token or firebase.get("access_token"))
+                # 已存 token 先验证再采信：401（被踢/失效）时清站点存储，
+                # 重新走 Sign in -> Google 授权拿新 token，而不是把失效
+                # token 当授权成功同步下游（2027-01-02 实测 findCredits 401
+                # 仍报 succeeded）。
+                if (
+                    preset.name == "freebeat" and token
+                    and token != stored_token_checked
+                    and not is_auth_callback_url(current_url)
+                ):
+                    stored_token_checked = token
+                    status = _freebeat_stored_token_status(page, token)
+                    if status == 401 and stale_relogin_attempts >= 1 and went_through_google:
+                        trace.append("token_401_after_relogin")
+                        log_fn(f"{preset.name} 重新授权后 token 仍 401，判定授权失败")
+                        return {
+                            "ok": False, "state": "token_invalid",
+                            "site": preset.name, "email": email,
+                            "message": f"{preset.name} 重新授权登录后 token 仍返回 401（已失效/被踢）",
+                            "screenshot": browser.screenshot("token-401"),
+                            "cookies": cookies,
+                            "cookie_header": browser.cookie_header(preset.cookie_domains),
+                            "final_url": current_url, "trace": trace,
+                        }
+                    if status == 401:
+                        stale_session = True
+                        stale_relogin_attempts += 1
+                        went_through_google = False
+                        trace.append("stored_token_401_relogin")
+                        log_fn(
+                            f"{preset.name} 已存 token 验证 401（已失效/被踢），"
+                            "清站点存储后重新执行授权登录"
+                        )
+                        _clear_site_web_storage(page)
+                        clicked_signin = False
+                        clicked_google = False
+                        signin_attempts = 0
+                        turnstile_clicks = 0
+                        deadline = max(deadline, time.time() + 180)
+                        last_progress = time.time()
+                        browser.goto(preset.url)
+                        continue
+                    if status:
+                        trace.append(f"stored_token_status_{status}")
+                if stale_session and not went_through_google:
+                    token = ""
+                    firebase = {}
+                    session_established = False
                 has_signin = any(t.lower() in text.lower() for t in ("sign in", "log in", "登录"))
                 # 会话已确立且已在功能页/计划页/非引导页：立即成功收尾关闭，
                 # 不把导航当引导选项点到超时（ElevenLabs /app/home 实测）。

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import json
+from datetime import date, datetime
 from typing import Any
 
 import requests
@@ -66,8 +67,43 @@ class Freebeat2ApiClient:
         return self._post(f"/api/accounts/{int(account_id)}/check")
 
 
+def _json_safe(value: Any) -> Any:
+    """Return a JSON-serializable copy, converting date/datetime to ISO text.
+
+    Account ``extra`` can carry real datetime objects (e.g. ``checked_at`` /
+    ``last_keepalive_at`` from the account overview). The HTTP POST already
+    tolerates them via ``default=str``, but the payload is also embedded in
+    the sync result that callers persist with plain ``json.dumps`` — a raw
+    datetime there crashes the task *after* a successful sync and marks it
+    failed. Sanitize at payload-build time so every consumer is safe.
+    """
+    if isinstance(value, datetime):
+        return value.isoformat().replace("+00:00", "Z")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 def _text(value: Any) -> str:
     return str(value or "").strip()
+
+
+def _normalize_proxy_url(value: Any) -> str:
+    """Ensure proxy_url carries a scheme freebeat2api accepts.
+
+    Task params / account extra often store the bare ``host:port`` form
+    (e.g. ``xray:20052``); downstream rejects that with HTTP 422
+    "unsupported proxy scheme". The proxy pool is SOCKS5, so default
+    schemeless values to socks5://.
+    """
+    text = _text(value)
+    if text and "://" not in text:
+        return f"socks5://{text}"
+    return text
 
 
 def _first_text(*values: Any) -> str:
@@ -229,7 +265,7 @@ def build_freebeat2api_payload(
         "sec_ch_ua_platform": _text(extra.get("sec_ch_ua_platform")),
         "cookies": cookies,
         "cookie_header": cookies,
-        "proxy_url": _text(
+        "proxy_url": _normalize_proxy_url(
             extra.get("freebeat2api_proxy_url")
             or extra.get("proxy_url")
             or extra.get("proxyUrl")
@@ -293,7 +329,7 @@ def build_freebeat2api_payload(
                 "checked_at",
             }
         }
-    return payload
+    return _json_safe(payload)
 
 
 def sync_account_to_freebeat2api(
@@ -357,7 +393,13 @@ def sync_account_to_freebeat2api(
             },
         }
     except Exception as exc:
-        log(f"  [Freebeat2API] sync failed: {exc}")
+        # Include downstream response body: a bare "422 Client Error"
+        # hides the actual validation reason (e.g. proxy scheme).
+        body = ""
+        response = getattr(exc, "response", None)
+        if response is not None:
+            body = f" body={str(getattr(response, 'text', ''))[:300]}"
+        log(f"  [Freebeat2API] sync failed: {exc}{body}")
         return False
 
 

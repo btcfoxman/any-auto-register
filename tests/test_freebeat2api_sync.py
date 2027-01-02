@@ -231,3 +231,57 @@ def test_sync_account_to_freebeat2api_skips_when_unconfigured():
         account = Account(platform="freebeat", email="acct@example.com", password="", token="tok_123", extra={})
 
         assert sync_account_to_freebeat2api(account) is False
+
+
+def test_payload_and_sync_result_are_json_serializable_with_datetime_extra():
+    # Regression (2027-01-01): account extra carried real datetime objects
+    # (checked_at / last_keepalive_at). The POST tolerated them, but the
+    # sync result embedding the payload crashed plain json.dumps in the
+    # caller, marking an already-synced account's task as failed.
+    from datetime import datetime, timezone
+
+    checked_at = datetime(2027, 1, 1, 9, 59, 58, tzinfo=timezone.utc)
+    account = Account(
+        platform="freebeat",
+        email="acct@example.com",
+        password="",
+        token="tok_123",
+        extra={
+            "account_overview": {
+                "checked_at": checked_at,
+                "last_keepalive_at": checked_at,
+                "total_credits": 10,
+            },
+            "credits": {"checked_at": checked_at},
+            "last_keepalive_at": checked_at,
+        },
+    )
+
+    payload = build_freebeat2api_payload(account)
+    json.dumps(payload)  # must not raise
+    assert payload["account_overview"]["checked_at"] == "2027-01-01T09:59:58Z"
+    assert payload["credits"]["checked_at"] == "2027-01-01T09:59:58Z"
+    assert payload["last_keepalive_at"] == "2027-01-01T09:59:58Z"
+
+    created = Mock()
+    created.raise_for_status = Mock()
+    created.json.return_value = {"id": 9, "name": "acct@example.com"}
+    with patch("core.freebeat2api_sync._get_freebeat2api_config", return_value=("http://localhost:8788", "key", 1, True)):
+        with patch("core.freebeat2api_sync.requests.post", return_value=created):
+            result = sync_account_to_freebeat2api(account)
+    assert result["ok"] is True
+    json.dumps(result)  # caller persists the result with plain json.dumps
+
+
+def test_build_freebeat2api_payload_adds_socks5_scheme_to_bare_proxy():
+    # Task params store bare host:port (xray:20052); downstream rejects
+    # schemeless proxy_url with HTTP 422 "unsupported proxy scheme".
+    account = Account(
+        platform="freebeat",
+        email="acct@example.com",
+        password="",
+        token="tok",
+        extra={"proxy_url": "xray:20052"},
+    )
+    payload = build_freebeat2api_payload(account)
+    assert payload["proxy_url"] == "socks5://xray:20052"
